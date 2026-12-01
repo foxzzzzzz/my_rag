@@ -10,7 +10,7 @@ command=${1:-}; [ "$#" -eq 0 ] || shift
 # Keep service changes and cold snapshots in the same host-wide critical section
 # as one-click deployment. The descriptor stays open through EXIT cleanup.
 case "$command" in
-  build|start|stop|restart|backup|daily|retention|export|verify|push|pull|import|restore)
+  build|start|stop|restart|backup|daily|retention|export|verify|push|pull|import|restore|recover-media)
     : "${STATE_DIR:?set STATE_DIR}"
     lock="$STATE_DIR/tmp/personalkb-deploy.lock"
     if [ ! -f "$lock" ]; then ( : >>"$lock" ) || [ -f "$lock" ]; fi
@@ -28,7 +28,7 @@ case "$command" in
   restart) docker compose --project-name "$project" restart web worker ;;
   check) docker compose --project-name "$project" config --quiet ;;
   report) python3 preflight.py "$@" ;;
-  backup|daily|retention|export|verify|push|pull|import|restore)
+  backup|daily|retention|export|verify|push|pull|import|restore|recover-media)
     running=$(docker compose --project-name "$project" ps --services --filter status=running)
     restore_services() {
       code=$?
@@ -66,5 +66,5 @@ case "$command" in
       docker compose --project-name "$project" --profile maintenance run --rm maintenance python -m tools.maintenance --config /app/config/maintenance.json "$command" "$@"
     fi
     ;;
-  *) echo "Usage: $0 {check|build|start|stop|report|backup|retention|export|verify|push}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {check|build|start|stop|report|backup|daily|retention|export|verify|push|pull|import|restore|recover-media}" >&2; exit 2 ;;
 esac

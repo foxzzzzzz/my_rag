@@ -23,6 +23,7 @@ def media_status(store, source_id):
             return {'available': True, 'status': 'available'}
         row = c.execute('SELECT status, blob_relpath FROM media_retention WHERE source_id=?', (source_id,)).fetchone()
     status = row['status'] if row else 'available'
+    if status == 'restored': status = 'available'
     if status == 'planned' and not Path(store.data_root).joinpath(*PurePosixPath(_safe_name(row['blob_relpath'])).parts).exists():
         status = 'removed'
     return {'available': status != 'removed', 'status': status}
@@ -83,6 +84,15 @@ def _safe_name(name):
     p = PurePosixPath(name)
     if p.is_absolute() or p.as_posix() != name or any(x in ('', '.', '..') for x in p.parts) or ':' in name: raise WorkflowError('unsafe_path')
     return name
+
+
+def _registered_blob_path(db, data_root, path, exclude_source_id=None):
+    # Normalize lexically rather than resolving symlinks; even deleted sources are protected.
+    def normalized(value):
+        return os.path.normcase(os.path.abspath(os.path.join(str(data_root), str(value))))
+    target = normalized(path)
+    return any(normalized(row[1]) == target for row in db.execute('SELECT id,blob_relpath FROM sources')
+               if row[0] != exclude_source_id)
 
 
 def _space(root, amount, reserve):
@@ -190,6 +200,13 @@ def _create(config, *, prune_history=False):
             dirs[:] = [d for d in dirs if not _secret(base / d)]
             for name in names:
                 p = base / name; _no_links(p)
+                # Recovery staging files are transient and can survive an interrupted run.
+                rel = p.relative_to(data).parts
+                if (len(rel) >= 2 and rel[0] == 'originals' and name.startswith('.media-recovery-')
+                        and name.endswith('.tmp') and len(name) == len('.media-recovery-') + 64 + len('.tmp')
+                        and all(c in '0123456789abcdef' for c in name[len('.media-recovery-'):-len('.tmp')])):
+                    with closing(sqlite3.connect(store.db_path)) as db:
+                        if not _registered_blob_path(db, data, p): continue
                 if p == Path(store.db_path) or _secret(p): continue
                 if base == index_root and name != active and (GENERATION_FILE.fullmatch(name) or STAGING_FILE.fullmatch(name)): continue
                 archive_name = 'workflow/' + p.relative_to(data).as_posix()
@@ -388,6 +405,7 @@ def retention(config, apply=False):
     store = _guard_store(config)
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     report = []
+    candidates = {}
     with maintenance_guard(store):
         store = make_store(config['_workflow'])
         with store._tx() as c:
@@ -420,16 +438,24 @@ def retention(config, apply=False):
                         if latest > cutoff: reason = 'retention_not_expired'
                     except (ValueError, TypeError): reason = 'requires_attention_timestamp'
                 if reason is None:
-                    if c.execute('SELECT 1 FROM sources WHERE id<>? AND blob_relpath=? LIMIT 1', (sid,source['blob_relpath'])).fetchone(): reason = 'requires_attention_shared_original'
+                    if _registered_blob_path(c, store.data_root, source['blob_relpath'], exclude_source_id=sid): reason = 'requires_attention_shared_original'
                     if 'web_dispatch' in tables and any(r['task_id'] not in ignored or r['state'] in ('pending','working') for r in c.execute("SELECT d.task_id,d.state FROM web_dispatch d JOIN tasks t ON t.id=d.task_id WHERE t.source_id=? AND d.state<>'done'", (sid,))): reason = 'requires_attention_dispatch'
                     if 'video_stages' in tables and any(r['task_id'] not in ignored or r['status'] == 'in_flight' for r in c.execute("SELECT v.task_id,v.status FROM video_stages v JOIN tasks t ON t.id=v.task_id WHERE t.source_id=? AND v.status<>'completed'", (sid,))): reason = 'requires_attention_remote_stage'
                     if 'video_assets' in tables and c.execute("SELECT 1 FROM video_assets v JOIN tasks t ON t.id=v.task_id WHERE t.source_id=? AND v.status NOT IN ('deleted','provider_managed') LIMIT 1", (sid,)).fetchone(): reason = 'requires_attention_remote_asset'
                 if reason is None:
+                    v = c.execute('SELECT result,content_sha256 FROM versions WHERE id=? AND source_id=?',
+                                  (source['current_version_id'], sid)).fetchone()
+                    if not v:
+                        reason = 'requires_attention_content'
+                    else:
+                        review = c.execute('SELECT seq,source_id,content_sha256,decision FROM reviews WHERE version_id=? ORDER BY seq DESC LIMIT 1',
+                                           (source['current_version_id'],)).fetchone()
+                        if not review or review['source_id'] != sid or review['content_sha256'] != v['content_sha256'] or review['decision'] != 'approve':
+                            reason = 'requires_attention_review'
+                if reason is None:
                     try:
-                        if not source['current_version_id'] or not store.content_root: raise WorkflowError('content_unsynced')
+                        if not store.content_root: raise WorkflowError('content_unsynced')
                         verify_content(store, sid, connection=c)
-                        v = c.execute('SELECT result,content_sha256 FROM versions WHERE id=? AND source_id=?', (source['current_version_id'], sid)).fetchone()
-                        if not v: raise WorkflowError('content_integrity')
                         result = json.loads(v['result'])
                         canonical = json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
                         if hashlib.sha256(canonical).hexdigest() != v['content_sha256']: raise WorkflowError('content_integrity')
@@ -445,25 +471,54 @@ def retention(config, apply=False):
                     if not rel.startswith('originals/'): raise WorkflowError('unsafe_path')
                     path = Path(store.data_root).joinpath(*PurePosixPath(rel).parts); _no_links(path)
                     if marker and (marker['sha256'] != source['sha256'] or marker['blob_relpath'] != rel): raise WorkflowError('retention_conflict')
-                    if not path.exists() and marker and marker['status'] == 'planned' and reason is None:
+                    if not path.exists() and marker and marker['status'] == 'planned':
                         if apply:
                             c.execute("UPDATE media_retention SET status='removed',removed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE source_id=?", (sid,))
                         report.append({'source_id': sid, 'status': 'removed' if apply else 'pending_reconciliation'}); continue
-                    if not path.is_file() or _sha(path) != source['sha256']: reason = reason or 'requires_attention_original'
+                    if reason is None and (not path.is_file() or _sha(path) != source['sha256']): reason = 'requires_attention_original'
                 except (WorkflowError, OSError): reason = reason or 'requires_attention_original'
                 if reason:
                     report.append({'source_id': sid, 'status': reason}); continue
+                candidates[sid] = (source['kind'], source['current_version_id'], v['content_sha256'], review['seq'])
                 report.append({'source_id': sid, 'status': 'eligible', 'sha256': source['sha256'], 'blob_relpath': rel})
         if apply:
             for item in report:
                 if item['status'] != 'eligible': continue
                 sid = item['source_id']; path = Path(store.data_root).joinpath(*PurePosixPath(item['blob_relpath']).parts)
                 with store._tx() as c:
-                    c.execute("INSERT INTO media_retention(source_id,sha256,blob_relpath,status) VALUES(?,?,?,'planned') ON CONFLICT(source_id) DO UPDATE SET status='planned'", (sid,item['sha256'],item['blob_relpath']))
-                _no_links(path)
-                if not path.is_file() or _sha(path) != item['sha256']: raise WorkflowError('retention_original_changed')
-                path.unlink()
+                    previous = c.execute('SELECT sha256,blob_relpath,status FROM media_retention WHERE source_id=?', (sid,)).fetchone()
+                    created = previous is None
+                    restored = bool(previous and previous['status'] == 'restored'
+                                    and previous['sha256'] == item['sha256'] and previous['blob_relpath'] == item['blob_relpath'])
+                    if created:
+                        c.execute("INSERT INTO media_retention(source_id,sha256,blob_relpath,status) VALUES(?,?,?,'planned')", (sid,item['sha256'],item['blob_relpath']))
+                    elif restored:
+                        c.execute("UPDATE media_retention SET status='planned' WHERE source_id=?", (sid,))
                 with store._tx() as c:
+                    source = c.execute('SELECT kind,deleted,sha256,blob_relpath,current_version_id FROM sources WHERE id=?', (sid,)).fetchone()
+                    kind, version_id, content_sha, review_seq = candidates[sid]
+                    marker = c.execute('SELECT sha256,blob_relpath,status FROM media_retention WHERE source_id=?', (sid,)).fetchone()
+                    source_changed = (not source or source['deleted'] or source['kind'] != kind
+                                      or source['sha256'] != item['sha256'] or source['blob_relpath'] != item['blob_relpath'])
+                    version = c.execute('SELECT content_sha256 FROM versions WHERE id=? AND source_id=?', (version_id, sid)).fetchone()
+                    review = c.execute('SELECT seq,source_id,content_sha256,decision FROM reviews WHERE version_id=? ORDER BY seq DESC LIMIT 1', (version_id,)).fetchone()
+                    review_changed = (not source or source['current_version_id'] != version_id or not version or version['content_sha256'] != content_sha
+                                      or not review or review['seq'] != review_seq or review['source_id'] != sid
+                                      or review['content_sha256'] != content_sha or review['decision'] != 'approve')
+                    marker_changed = (not marker or marker['status'] != 'planned' or marker['sha256'] != item['sha256'] or marker['blob_relpath'] != item['blob_relpath'])
+                    shared = _registered_blob_path(c, store.data_root, item['blob_relpath'], exclude_source_id=sid)
+                    if source_changed or review_changed or marker_changed or shared:
+                        if created:
+                            c.execute("DELETE FROM media_retention WHERE source_id=? AND sha256=? AND blob_relpath=? AND status='planned'", (sid,item['sha256'],item['blob_relpath']))
+                        elif restored:
+                            c.execute("UPDATE media_retention SET status='restored' WHERE source_id=? AND sha256=? AND blob_relpath=? AND status='planned'", (sid,item['sha256'],item['blob_relpath']))
+                        item['status'] = ('requires_attention_original' if source_changed or marker_changed else
+                                          'requires_attention_shared_original' if shared else 'requires_attention_review')
+                        item.pop('sha256'); item.pop('blob_relpath')
+                        continue
+                    _no_links(path)
+                    if not path.is_file() or _sha(path) != item['sha256']: raise WorkflowError('retention_original_changed')
+                    path.unlink()
                     c.execute("UPDATE media_retention SET status='removed',removed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE source_id=?", (sid,))
-                item['status'] = 'removed'
+                    item['status'] = 'removed'
     return {'dry_run': not apply, 'items': report}

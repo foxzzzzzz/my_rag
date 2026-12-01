@@ -102,6 +102,8 @@ def test_retention_dry_run_apply_and_failed_source(tmp_path):
             result = {'evidence':[{'text':'evidence'}], 'frames':[{'sha256': hashlib.sha256(b'frame').hexdigest()}]}
             raw_result = json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
             db.execute('INSERT INTO versions(id,source_id,content_sha256,result,output_kind) VALUES(?,?,?,?,?)', ('v'+sid,sid,hashlib.sha256(raw_result.encode()).hexdigest(),raw_result,'machine_initial'))
+            if sid == 'ok':
+                db.execute('INSERT INTO versions(id,source_id,content_sha256,result,output_kind) VALUES(?,?,?,?,?)', ('older',sid,hashlib.sha256(raw_result.encode()).hexdigest(),raw_result,'machine_initial'))
             generation = db.execute('SELECT generation FROM content_sync WHERE source_id=?',(sid,)).fetchone()[0]
             folder = Path(store.content_root) / sid; folder.mkdir(parents=True)
             files = {}
@@ -111,6 +113,43 @@ def test_retention_dry_run_apply_and_failed_source(tmp_path):
             (folder / 'current.json').write_bytes(state)
             db.execute('UPDATE content_sync SET synced_generation=?,state_sha256=? WHERE source_id=?',(generation,hashlib.sha256(state).hexdigest(),sid))
     config = {'_workflow': load_config(wp), 'video_retention_days':7}
+    # The latest formal review must approve the current version, not an older version.
+    def review(version, decision, source='ok', content_sha=None):
+        with sqlite3.connect(store.db_path) as db:
+            digest = content_sha or db.execute('SELECT content_sha256 FROM versions WHERE id=?', (version,)).fetchone()[0]
+            db.execute('INSERT INTO reviews(id,source_id,version_id,content_sha256,score,decision,reviewer,note,tags) VALUES(?,?,?,?,?,?,?,?,?)',
+                       (str(__import__('uuid').uuid4()), source, version, digest, 99, decision, 'tester', '', '[]'))
+            generation = db.execute('SELECT generation FROM content_sync WHERE source_id=?', ('ok',)).fetchone()[0]
+            current = Path(store.content_root) / 'ok' / 'current.json'
+            state = json.loads(current.read_bytes()); state['generation'] = generation
+            payload = encoded(state); current.write_bytes(payload)
+            db.execute('UPDATE content_sync SET synced_generation=?,state_sha256=? WHERE source_id=?', (generation, hashlib.sha256(payload).hexdigest(), 'ok'))
+    def status(apply=False):
+        return {x['source_id']: x['status'] for x in maintenance.retention(config, apply=apply)['items']}['ok']
+    assert status() == 'requires_attention_review'
+    assert status(True) == 'requires_attention_review'
+    assert (data / 'originals/ok').exists()
+    with sqlite3.connect(store.db_path) as db:
+        db.execute("INSERT INTO media_retention(source_id,sha256,blob_relpath,status) SELECT id,sha256,blob_relpath,'planned' FROM sources WHERE id='ok'")
+    assert status(True) == 'requires_attention_review'
+    assert (data / 'originals/ok').exists()
+    with sqlite3.connect(store.db_path) as db:
+        db.execute("DELETE FROM media_retention WHERE source_id='ok'")
+    review('older', 'approve')
+    assert status() == 'requires_attention_review'
+    for decision in ('rework', 'reject'):
+        review('vok', decision)
+        assert status() == 'requires_attention_review'
+        assert status(True) == 'requires_attention_review'
+        assert (data / 'originals/ok').exists()
+    review('vok', 'approve', content_sha='incorrect')
+    assert status() == 'requires_attention_review'
+    review('vok', 'approve', source='bad')
+    assert status() == 'requires_attention_review'
+    review('vok', 'approve')
+    review('vok', 'rework')
+    assert status(True) == 'requires_attention_review'
+    review('vok', 'approve')
     dry = maintenance.retention(config)
     assert {x['source_id']: x['status'] for x in dry['items']} == {'ok':'eligible','bad':'requires_attention_tasks'}
     assert (data / 'originals/ok').exists()
@@ -133,9 +172,121 @@ def test_retention_dry_run_apply_and_failed_source(tmp_path):
     assert not (data / 'originals/ok').exists() and (data / 'originals/bad').exists()
     assert maintenance.media_status(store, 'ok')['status'] == 'removed'
     with sqlite3.connect(store.db_path) as db: db.execute("UPDATE media_retention SET status='planned',removed_at=NULL WHERE source_id='ok'")
+    review('vok', 'rework')  # A deletion already completed before interruption remains reportable.
     assert {x['source_id']:x['status'] for x in maintenance.retention(config)['items']}['ok'] == 'pending_reconciliation'
     assert {x['source_id']:x['status'] for x in maintenance.retention(config, apply=True)['items']}['ok'] == 'removed'
     assert {x['source_id']: x['status'] for x in maintenance.retention(config, apply=True)['items']}['ok'] == 'removed'
+
+
+
+def test_video_retention_after_real_formal_approval(tmp_path, monkeypatch):
+    import hashlib, json, sqlite3
+    from pathlib import Path
+    from personalkb import maintenance
+    from personalkb.workflow import load_config, make_store
+
+    cfg = json.loads(Path('config/workflow.json').read_text(encoding='utf-8-sig'))
+    cfg['data_dir'] = str(tmp_path / 'data')
+    wp = tmp_path / 'workflow.json'
+    wp.write_text(json.dumps(cfg), encoding='utf8')
+    workflow = load_config(wp)
+    store = make_store(workflow)
+    original = Path(store.data_root) / 'originals' / 'video.mp4'
+    original.parent.mkdir(parents=True, exist_ok=True)
+    original.write_bytes(b'original video')
+    imported = store.import_source('video', hashlib.sha256(original.read_bytes()).hexdigest(),
+                                   'video.mp4', 'originals/video.mp4')
+    sid, tid = imported['source']['id'], imported['task']['id']
+    task = store.claim_specific(tid, 'test')
+    work = Path(store.data_root) / 'video-work' / tid
+    work.mkdir(parents=True)
+    frame_data = b'jpeg'
+    frame_sha = hashlib.sha256(frame_data).hexdigest()
+    (work / 'frame.jpg').write_bytes(frame_data)
+    (work / 'media-manifest.json').write_text(json.dumps({'frames': [
+        {'index': 0, 'file': 'frame.jpg', 'sha256': frame_sha}
+    ]}), encoding='utf8')
+    result = dict(title='Video', body='Body', summary='Summary', notes='Notes',
+                  scheme_id='s', scheme_version='1', output_kind='machine_initial',
+                  provenance='local_extraction', transcript='speech', visual='scene',
+                  evidence=[{'text': 'permanent evidence'}],
+                  frames=[{'index': 0, 'seconds': 0, 'sha256': frame_sha}])
+    version = store.finish(tid, task['lease_token'], result)
+    with sqlite3.connect(store.db_path) as db:
+        db.execute("DROP TRIGGER tasks_updated")
+        db.execute("UPDATE tasks SET updated_at='2020-01-01T00:00:00Z' WHERE id=?", (tid,))
+    config = {'_workflow': workflow, 'video_retention_days': 7}
+    def status(apply=False):
+        return {item['source_id']: item['status'] for item in maintenance.retention(config, apply=apply)['items']}[sid]
+
+    assert store.assert_synced(sid)
+    from personalkb import content_storage
+    with monkeypatch.context() as patch:
+        def unexpected_check(*args, **kwargs):
+            raise AssertionError('pending review should skip content and original hashing')
+        patch.setattr(content_storage, 'verify', unexpected_check)
+        patch.setattr(maintenance, '_sha', unexpected_check)
+        assert status() == 'requires_attention_review'
+        assert status(True) == 'requires_attention_review'
+    assert original.is_file()
+    store.review(sid, version['id'], version['content_sha256'], 99, 'approve', 'tester')
+    assert store.assert_synced(sid)
+    assert status() == 'eligible'
+    assert original.is_file()
+    # Insert a new formal review after the deletion plan commits, before unlink.
+    from contextlib import contextmanager
+    from personalkb.workflow_store import WorkflowStore
+    original_tx = WorkflowStore._tx
+    calls = 0
+    action = lambda: store.review(sid, version['id'], version['content_sha256'], 80, 'rework', 'tester')
+    @contextmanager
+    def interleaved_tx(instance):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            action()
+        with original_tx(instance) as connection:
+            yield connection
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkflowStore, '_tx', interleaved_tx)
+        assert status(True) == 'requires_attention_review'
+    assert original.is_file()
+    with sqlite3.connect(store.db_path) as db:
+        assert db.execute('SELECT 1 FROM media_retention WHERE source_id=?', (sid,)).fetchone() is None
+    store.review(sid, version['id'], version['content_sha256'], 99, 'approve', 'tester')
+    with sqlite3.connect(store.db_path) as db:
+        db.execute("INSERT INTO media_retention(source_id,sha256,blob_relpath,status) VALUES(?,?,?,'restored')",
+                   (sid, hashlib.sha256(original.read_bytes()).hexdigest(), 'originals/video.mp4'))
+    calls = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkflowStore, '_tx', interleaved_tx)
+        assert status(True) == 'requires_attention_review'
+    assert original.is_file()
+    with sqlite3.connect(store.db_path) as db:
+        assert db.execute('SELECT status FROM media_retention WHERE source_id=?', (sid,)).fetchone() == ('restored',)
+    store.review(sid, version['id'], version['content_sha256'], 99, 'approve', 'tester')
+    shared = []
+    def import_shared():
+        shared.append(store.import_source('html', hashlib.sha256(original.read_bytes()).hexdigest(),
+                                          'shared.mp4', 'originals/./video.mp4')['source']['id'])
+    action = import_shared
+    calls = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkflowStore, '_tx', interleaved_tx)
+        assert status(True) == 'requires_attention_shared_original'
+    assert original.is_file()
+    assert status() == 'requires_attention_shared_original'
+    assert status(True) == 'requires_attention_shared_original'
+    with sqlite3.connect(store.db_path) as db:
+        assert db.execute('SELECT status FROM media_retention WHERE source_id=?', (sid,)).fetchone() == ('restored',)
+        db.execute('DELETE FROM sources WHERE id=?', (shared[0],))
+    assert status() == 'eligible'
+    assert status(True) == 'removed'
+    assert not original.exists()
+    base = Path(store.content_root) / sid
+    assert (base / 'frames' / (frame_sha + '.jpg')).read_bytes() == frame_data
+    assert 'permanent evidence' in (base / 'versions' / version['id'] / 'evidence.json').read_text(encoding='utf8')
+    assert store.assert_synced(sid)
 
 
 def test_oss_rejects_public_configuration_without_network():

@@ -15,6 +15,7 @@ def main():
     p = sub.add_parser('pull'); p.add_argument('snapshot')
     p = sub.add_parser('retention'); p.add_argument('--apply', action='store_true')
     p = sub.add_parser('purge-trash'); p.add_argument('--apply', action='store_true')
+    p = sub.add_parser('recover-media'); p.add_argument('source_id'); p.add_argument('snapshot')
     for command in ('verify', 'export', 'restore'):
         p = sub.add_parser(command); p.add_argument('snapshot')
         if command == 'export': p.add_argument('--output', required=True)
@@ -30,6 +31,9 @@ def main():
             if args.command in ('push', 'pull'):
                 from personalkb import backup_storage
                 result = getattr(backup_storage, args.command)(config, args.snapshot)
+            elif args.command == 'recover-media':
+                from personalkb.media_recovery import recover
+                result = recover(config, args.source_id, args.snapshot)
             elif args.command == 'retention': result = maintenance.retention(config, apply=args.apply)
             elif args.command == 'purge-trash':
                 from personalkb.trash_purge import purge
