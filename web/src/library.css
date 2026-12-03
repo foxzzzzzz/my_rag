@@ -1,10 +1,9 @@
 .library-view {
-  /* 表头高度同时用于滚动避让；筛选列宽保留展开选项的对齐。 */
+  /* 表头高度同时用于滚动避让。 */
   --library-header-size:40px;
   --library-tag-width:104px;
   --library-tag-panel:320px;
   --library-select-width:120px;
-  --library-option-height:30px;
   --library-filter-gap:8px;
   --library-check-target:24px; /* 单行勾选的点击区 */
   --library-check-mark:15px; /* 可见方框 */
@@ -113,7 +112,12 @@
   margin-block-start:3px;
   transform:rotate(225deg);
 }
-.library-view .library-filter-options {
+.library-filter-options {
+  --library-option-height:30px; /* 浮层选项的最小高度 */
+  position:fixed;
+  z-index:2;
+  overflow:auto;
+  overscroll-behavior:contain;
   margin:0;
   padding:3px;
   list-style:none;
@@ -122,9 +126,7 @@
   background:var(--surface);
   font-size:var(--sidebar-meta-size);
 }
-.library-view .library-filter-options[data-filter="kind"] { grid-column:2 }
-.library-view .library-filter-options[data-filter="review"] { grid-column:3 }
-.library-view .library-filter-options [role="option"] {
+.library-filter-options [role="option"] {
   display:flex;
   align-items:center;
   min-height:var(--library-option-height);
@@ -132,9 +134,9 @@
   border-radius:3px;
   cursor:pointer;
 }
-.library-view .library-filter-options [aria-selected="true"] { color:var(--accent); font-weight:650 }
-.library-view .library-filter-options [data-active="true"],
-.library-view .library-filter-options [role="option"]:hover { background:var(--accent-soft) }
+.library-filter-options [aria-selected="true"] { color:var(--accent); font-weight:650 }
+.library-filter-options [data-active="true"],
+.library-filter-options [role="option"]:hover { background:var(--accent-soft) }
 .library-view .library-tag-filters { min-width:0; margin:0 }
 .library-view .library-tag-filters > summary {
   min-height:var(--control-height);
@@ -310,8 +312,6 @@
     gap:var(--library-filter-gap);
   }
   .library-view .toolbar .search { grid-column:1 / -1 }
-  .library-view .library-filter-options[data-filter="kind"] { grid-column:1 }
-  .library-view .library-filter-options[data-filter="review"] { grid-column:2 }
   .library-view .library-tag-filters fieldset {
     inline-size:100cqi;
     margin-inline-start:calc(100% - 100cqi);
