@@ -32,6 +32,8 @@
   "html_pipeline_config": "config/html-pipeline.json",
   "live_html_enabled说明": "允许用户明确同意后选择HTML模型摘要；默认关闭，离线预览不调用模型",
   "html_pipeline_config说明": "HTML文本模型、静态提取、预算及请求限制配置路径",
+  "web_url_import_config": "personalkb/web_url_import_defaults.json",
+  "web_url_import_config说明": "普通网页 URL 抓取和正文限额配置。复用 live_html_enabled 开关及 HTML 单次费用上限",
   "classification_config": "config/classification.json",
   "classification_config说明": "分类名称、别名及批量操作限制配置路径",
   "suggestions_config": "config/classification-suggestions.json",

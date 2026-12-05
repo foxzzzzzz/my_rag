@@ -169,6 +169,10 @@ def run_once(*args, **kwargs):
 def _guarded_run_once(config, worker_id='local', bundle_path=None, task_id=None):
     from personalkb.workflow_store import WorkflowError
     store = make_store(config)
+    if task_id is not None:
+        with store._tx() as db:
+            if db.execute('SELECT 1 FROM web_url_imports WHERE task_id=?', (task_id,)).fetchone():
+                raise WorkflowError('invalid_state')
     task = store.claim(worker_id) if task_id is None else store.claim_specific(task_id, worker_id)
     if task is None: return None
     tid, token = task['id'], task['lease_token']

@@ -99,6 +99,8 @@ class WebService:
             c.execute('CREATE TABLE IF NOT EXISTS web_dispatch (task_id TEXT PRIMARY KEY, mode TEXT NOT NULL, state TEXT NOT NULL, requested REAL NOT NULL, claimed REAL, owner TEXT)')
         from .web_dispatch import WebDispatcher
         self.dispatcher = WebDispatcher(self)
+        from .web_url_import import WebUrlImport
+        self.web_urls = WebUrlImport(self)
         self.stop_requested = self.dispatcher.stop_event.is_set
         from .rag_auto_index import RagAutoIndex
         self.rag_auto_index = RagAutoIndex(
@@ -303,6 +305,10 @@ class WebService:
         with self.store._tx() as c:
             dispatch=c.execute('SELECT state,error_code,processing_mode,mode FROM web_dispatch WHERE task_id=?',(t['id'],)).fetchone()
             d['dispatch'] = dict(dispatch) if dispatch else None
+            if dispatch and (dispatch['error_code'] == 'url_sync_pending' or
+                             dispatch['mode'] == 'web-sync' and dispatch['state'] in ('pending','working')):
+                d.update(status='failed' if dispatch['state']=='error' else 'queued', stage='web_sync',
+                         error_code=dispatch['error_code'])
             d['archived'] = task_is_archived(c, t['id'])
             d['can_archive'] = not d['archived'] and task_can_archive(t['status'], dispatch['state'] if dispatch else None)
             rows = task_stages(c, t['id'])
@@ -338,7 +344,7 @@ class WebService:
                 if source['kind'] in ('video', 'mp4'):
                     audio_upload_failed = t['error_code'] == 'file_too_large'
                     failure = self.dispatcher.video_failure(c, t, rows)
-                    if (d['archived'] or source['deleted'] or not self.webcfg['live_video_enabled']
+                    if (d['archived'] or source['deleted'] or not self.webcfg.get('live_video_enabled', False)
                             or (dispatch and dispatch['state'] in ('pending', 'working'))):
                         failure.pop('video_recovery', None)
                     d.update(failure)
@@ -376,12 +382,18 @@ class WebService:
         from collections import defaultdict
 
         with self.store._tx() as c:
-            rows = c.execute("""SELECT s.id,s.kind,s.original_name,s.deleted,s.current_version_id,d.title AS platform_title
+            rows = c.execute("""SELECT s.id,s.kind,s.original_name,s.deleted,s.current_version_id,
+                d.title AS platform_title, cs.synced_generation
                 FROM sources s
-                LEFT JOIN source_display_titles d ON d.source_id=s.id""").fetchall()
-            tasks = [dict(t) for t in c.execute("""SELECT t.*,r.version_id AS result_version_id,p.base_version_id
+                LEFT JOIN source_display_titles d ON d.source_id=s.id
+                LEFT JOIN content_sync cs ON cs.source_id=s.id""").fetchall()
+            tasks = [dict(t) for t in c.execute("""SELECT t.*,r.version_id AS result_version_id,p.base_version_id,
+                w.task_id IS NOT NULL AS web_url_import
                 FROM tasks t LEFT JOIN task_results r ON r.task_id=t.id
-                LEFT JOIN video_reprocess p ON p.task_id=t.id ORDER BY t.rowid""")]
+                LEFT JOIN video_reprocess p ON p.task_id=t.id
+                LEFT JOIN web_url_imports w ON w.task_id=t.id ORDER BY t.rowid""")]
+            reviewed = {row[0] for row in c.execute('SELECT DISTINCT version_id FROM reviews')}
+            unsaved_sources = {row['id'] for row in rows if row['synced_generation'] == 0}
             grouped = defaultdict(list)
             for task in tasks:
                 grouped[task['source_id']].append(task)
@@ -401,7 +413,7 @@ class WebService:
         budget = self.pc.get('budget')
         available = None
         try:
-            sync = self.favorites_sync if self.webcfg['live_video_enabled'] else None
+            sync = self.favorites_sync if self.webcfg.get('live_video_enabled', False) else None
         except WorkflowError as exc:
             if exc.code != 'invalid_favorites_config':
                 raise
@@ -423,7 +435,14 @@ class WebService:
             sid = task['source_id']
             source = sources.get(sid)
             view = views.get(task['id'])
+            if task['stage'] == 'web_duplicate' and source:
+                view = source['current_version_id'] if sid not in unsaved_sources else None
+            if item['stage'] == 'web_sync':
+                view = None
             item.update(source=source, view_version_id=view, reprocess=bool(task['base_version_id']),
+                        web_url_import=bool(task['web_url_import']),
+                        awaiting_review=bool(task['web_url_import'] and task['result_version_id'] and source
+                                             and view and view == source['current_version_id'] and view not in reviewed),
                         viewing_history=bool(source and view and view != source['current_version_id']))
             if source and view and view != source['current_version_id']:
                 item['source'] = {**source, 'title': catalogs[sid][view]['title']}
@@ -487,7 +506,15 @@ class WebService:
         tasks = {t['source_id']:t for t in self.store.list_tasks()}
         classifications=self.classifications
         items=[]
+        with self.store._tx() as c:
+            unfinished_urls = {row[0] for row in c.execute('''SELECT t.source_id FROM web_url_imports w
+                JOIN tasks t ON t.id=w.task_id JOIN sources s ON s.id=t.source_id
+                LEFT JOIN task_results r ON r.task_id=t.id
+                LEFT JOIN content_sync cs ON cs.source_id=s.id
+                WHERE s.current_version_id IS NULL OR (s.current_version_id=r.version_id
+                    AND cs.synced_generation=0 AND w.duplicate_task_id IS NULL)''')}
         for s in self.store.list_sources():
+            if s['id'] in unfinished_urls: continue
             if s['deleted'] and filters.get('filter_deleted',True): continue
             d={k:s[k] for k in ('id','kind','original_name','current_version_id','created_at','deleted')}
             with self.store._tx() as c:
@@ -527,6 +554,9 @@ class WebService:
             source={**source, 'title':catalog[selected]['title'], 'eligible':False,
                     'review_status':review['decision'] if review else 'pending',
                     'review_revision':review['seq'] if review else None}
+        web_origin = self.web_urls.source_origin(source_id)
+        if web_origin:
+            source = {**source, 'web_origin': web_origin}
         allowed=('id','source_id','content_sha256','output_kind','parent_version_id','created_at','content_pruned_at')
         result_fields=('title','body','summary','summary_structure','notes','transcript','transcript_status','visual','warnings','evidence','provenance','scheme_id','scheme_version','output_kind','duration_seconds','frames','images','processing')
         if current: current={**{k:current[k] for k in allowed},'result':{k:current['result'][k] for k in result_fields if k in current['result']}}

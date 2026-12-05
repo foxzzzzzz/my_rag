@@ -54,6 +54,9 @@ CREATE TABLE IF NOT EXISTS source_display_titles (source_id TEXT PRIMARY KEY, ti
 CREATE TABLE IF NOT EXISTS source_title_overrides (source_id TEXT PRIMARY KEY, title TEXT, revision INTEGER NOT NULL, synced_revision INTEGER NOT NULL DEFAULT 0, note_sha256 TEXT);
 CREATE TABLE IF NOT EXISTS video_reprocess (task_id TEXT PRIMARY KEY, base_version_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS task_results (task_id TEXT PRIMARY KEY, version_id TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS web_url_imports (task_id TEXT PRIMARY KEY, url TEXT NOT NULL, max_cost_cny TEXT NOT NULL, final_url TEXT, fetched_at TEXT, duplicate_task_id TEXT);
+CREATE INDEX IF NOT EXISTS web_url_inputs ON web_url_imports(url);
+CREATE INDEX IF NOT EXISTS web_url_targets ON web_url_imports(final_url);
 CREATE TABLE IF NOT EXISTS favorites_manual_album_extensions (queue_seq INTEGER PRIMARY KEY, image_count INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS favorites_limit_settings (
     id INTEGER PRIMARY KEY CHECK(id=1), max_images INTEGER NOT NULL CHECK(max_images>0),
@@ -172,6 +175,7 @@ CREATE TRIGGER IF NOT EXISTS tasks_updated AFTER UPDATE ON tasks BEGIN UPDATE ta
             r=c.execute("""SELECT tasks.id FROM tasks JOIN sources ON sources.id=tasks.source_id
                 WHERE tasks.status='queued' AND tasks.attempts<? AND sources.deleted=0
                 AND NOT EXISTS (SELECT 1 FROM video_reprocess WHERE task_id=tasks.id)
+                AND NOT EXISTS (SELECT 1 FROM web_url_imports WHERE task_id=tasks.id)
                 ORDER BY tasks.rowid LIMIT 1""",(self.max_attempts,)).fetchone()
             if not r: return None
             c.execute("UPDATE tasks SET status='running',attempts=attempts+1,worker_id=?,lease_token=?,lease_until=? WHERE id=?",(worker_id,secrets.token_urlsafe(32),now+self.lease_seconds,r[0]))

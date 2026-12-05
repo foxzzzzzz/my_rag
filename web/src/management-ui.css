@@ -1,5 +1,9 @@
 /* Management pages share the library's restrained surfaces and dividers. */
 .import-panel, .trash-panel { color: var(--text); }
+.url-import { margin-block:24px; padding-block:16px; border-block:1px solid var(--rule); }
+.url-import h2 { margin-top:0; }
+.url-import form > label { display:block; margin-bottom:6px; }
+.url-import input { display:block; width:100%; max-width:42rem; }
 .processing-settings-panel { max-width: 48rem; }
 .processing-settings-sizes {
   display: grid;

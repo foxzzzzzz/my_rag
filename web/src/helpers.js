@@ -9,6 +9,7 @@ export function errorText(status, code) {
   if (Object.hasOwn(albumQuoteErrors, code)) return albumQuoteErrors[code];
   if (code==='classification_topic_required') return classificationTopicRequired;
   if (code==='trash_expired') return '这份资料已过撤销期限，等待定期维护清理。';
+  if (code==='source_deleted') return '这份资料已移入回收站，请先到回收站恢复。';
   if (code==='worker_busy') return '后台正在处理任务，请稍后再试。';
   if (code==='unknown_submission') return '模型请求结果未知，系统已阻止重发。原预算预留已保留。';
   if (code==='task_archived') return '任务已归档，请先取消归档。';
@@ -34,6 +35,17 @@ export function errorText(status, code) {
   if (code==='too_large') return '文件超过当前上传限制，请查看导入与转换设置。';
   return status===409 ? '内容已有更新，请刷新后重新操作。' : `操作失败：${code || status || '网络连接异常'}`;
 }
+export function urlImportError(code) {
+  const messages = {
+    url_invalid:'请输入有效的 HTTP 或 HTTPS 网页链接。',
+    url_import_disabled:'网页链接导入当前未启用。',
+    url_fee_changed:'费用上限已变化，请刷新页面查看新上限后重新提交。',
+    paid_consent_required:'需要同意本次模型费用后才能导入。',
+  };
+  if (Object.hasOwn(messages,code)) return messages[code];
+  if (['source_deleted','worker_busy'].includes(code)) return errorText(400,code);
+  return code ? '导入请求未能完成，请稍后重试。' : '提交结果未确认，请到任务页检查后再操作。';
+}
 export function textValue(v) { return typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v,null,2); }
 const bytesPerMiB = 1024 * 1024;
 export function formatMediaSize(bytes) {
@@ -47,7 +59,7 @@ export function uploadError(file, config) {
   return '';
 }
 export function progressText(p, status) { const terminal={succeeded:'处理完成',completed:'处理完成',failed:'处理失败',cancelled:'已取消',needs_attention:'等待确认'}; if(terminal[status]&&(!p||(p.completed_frames==null&&p.completed_stages==null)))return terminal[status]; if(status==='queued' && (!p || (p.completed_frames==null && p.completed_stages==null))) return '待开始'; if(!p)return '等待进度'; let a=[]; if(p.completed_frames!=null)a.push(`帧 ${p.completed_frames}${p.total_frames==null?'':` / ${p.total_frames}`}`); if(p.completed_stages!=null)a.push(`阶段 ${p.completed_stages}${p.total_stages==null?'':` / ${p.total_stages}`}`); return a.join(' · ')||'处理中'; }
-export function statusText(s) { if (/^vision-\d+$/.test(s || '')) return `视觉分析 · 帧 ${s.slice(7)}`; return ({succeeded:'已完成',preparing_video:'准备视频',rebuilding_media:'重建媒体缓存',media_rebuilt:'媒体缓存已重建',extracting_html:'提取网页',asr_upload_policy:'获取上传凭证',asr_audio_upload:'上传音频',asr_upload_prepare:'准备音频上传（具体步骤未知）',asr_submit:'提交转录',asr_result:'获取转录结果',text:'生成文本','html-text':'整理网页文本',verifying_source:'校验来源',loading_provider_result:'读取处理结果',queued:'排队中',pending:'待处理',running:'处理中',completed:'已完成',failed:'失败',cancelled:'已取消',needs_attention:'需要关注',approve:'批准',reject:'拒绝',rework:'返工',extract:'提取',extracting:'提取中',transcribe:'转录',visual:'视觉分析',summarize:'生成摘要'})[s]||s||'等待处理'; }
+export function statusText(s) { if (/^vision-\d+$/.test(s || '')) return `视觉分析 · 帧 ${s.slice(7)}`; return ({succeeded:'已完成',web_fetch:'读取网页',web_sync:'保存网页内容',web_duplicate:'已有网页资料',preparing_video:'准备视频',rebuilding_media:'重建媒体缓存',media_rebuilt:'媒体缓存已重建',extracting_html:'提取网页',asr_upload_policy:'获取上传凭证',asr_audio_upload:'上传音频',asr_upload_prepare:'准备音频上传（具体步骤未知）',asr_submit:'提交转录',asr_result:'获取转录结果',text:'生成文本','html-text':'整理网页文本',verifying_source:'校验来源',loading_provider_result:'读取处理结果',queued:'排队中',pending:'待处理',running:'处理中',completed:'已完成',failed:'失败',cancelled:'已取消',needs_attention:'需要关注',approve:'批准',reject:'拒绝',rework:'返工',extract:'提取',extracting:'提取中',transcribe:'转录',visual:'视觉分析',summarize:'生成摘要'})[s]||s||'等待处理'; }
 
 export function formatDate(value, timeZone) { if (!value) return ''; const date = new Date(value); if (Number.isNaN(date.getTime())) return value; try { return new Intl.DateTimeFormat('zh-CN', {timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(date); } catch { return value; } }
 
@@ -98,7 +110,7 @@ export function taskControls(task, selectedMode) {
   const queuedForProcessing = ['queued','needs_attention','failed'].includes(task.status) && ['pending', 'working'].includes(task.dispatch?.state);
   const mode = actions[task.status] === 'start' && !queuedForProcessing
     ? selectedMode : task.dispatch?.processing_mode || selectedMode;
-  const action = queuedForProcessing ? (task.status === 'queued' ? 'cancel' : undefined) : actions[task.status];
+  const action = queuedForProcessing ? (task.status === 'queued' && !(task.web_url_import && task.stage === 'web_sync') ? 'cancel' : undefined) : actions[task.status];
   return {mode, action: task.archived || task.video_recovery || (action === 'resume' && task.resume_blocked_reason) || (action === 'retry' && task.retry_blocked_reason) ? undefined : action, queuedForProcessing};
 }
 

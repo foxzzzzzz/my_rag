@@ -203,7 +203,9 @@ def create_app(workflow_config=None,pipeline_config=None,web_config=None,service
         r=JSONResponse({'csrf_token':token,'config':{'quality_target':wc['quality_target'],'poll_interval_ms':c['poll_interval_ms'],
             'session_activity_interval_ms':c.get('session_activity_interval_ms', DEFAULT_SESSION_ACTIVITY_INTERVAL_MS),
             'rag_status_poll_interval_ms':c.get('rag_status_poll_interval_ms', DEFAULT_RAG_STATUS_POLL_INTERVAL_MS),
-            'max_upload_bytes':video_size,'max_html_bytes':html_size,'live_video_enabled':c['live_video_enabled'],'live_html_enabled':c.get('live_html_enabled',False),'display_timezone':c['display_timezone'],'auth_enabled':auth_enabled}})
+            'max_upload_bytes':video_size,'max_html_bytes':html_size,'live_video_enabled':c['live_video_enabled'],'live_html_enabled':c.get('live_html_enabled',False),'display_timezone':c['display_timezone'],'auth_enabled':auth_enabled,
+            'web_url_import':service.web_urls.public_settings() if c.get('live_html_enabled',False)
+                else {'enabled':False,'max_cost_cny':None}}})
         if new_session: set_session_cookie(r,sid)
         return r
     @app.get('/api/sources')
@@ -267,6 +269,11 @@ def create_app(workflow_config=None,pipeline_config=None,web_config=None,service
         return service.douyin.retry(job_id)
     @app.get('/api/sources/{source_id}')
     def detail(source_id:str, version_id:str|None=None): return service.detail(source_id,version_id)
+    @app.post('/api/imports/url')
+    async def import_web_url(req: Request):
+        payload = await read_object(req)
+        return await run_in_threadpool(service.web_urls.submit, payload)
+
     @app.put('/api/imports')
     async def upload(req:Request,filename:str,rights_confirmed:bool=False):
         if not rights_confirmed: raise WorkflowError('rights_required')

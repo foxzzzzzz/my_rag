@@ -101,6 +101,24 @@ test('隐藏已归档或结果未知的恢复动作，保留可查询任务的�
   assert.equal(taskControls(task, 'preview').action, 'resume');
 });
 
+test('网页保存队列不可取消，失败后仍可重试保存',()=>{
+  for (const state of ['pending','working']) {
+    const task={web_url_import:true,stage:'web_sync',status:'queued',dispatch:{state,processing_mode:'model'}};
+    assert.equal(taskControls(task,'preview').action,undefined);
+    assert.equal(taskControls({...task,web_url_import:false},'preview').action,'cancel');
+    assert.equal(taskControls({...task,stage:'web_fetch'},'preview').action,'cancel');
+  }
+  assert.equal(taskControls({web_url_import:true,stage:'web_sync',status:'failed',error_code:'url_sync_pending',dispatch:{state:'error',processing_mode:'model'}},'preview').action,'retry');
+});
+
+test('网址导入区分已删除来源、明确拒绝与未知结果',async()=>{
+  const {urlImportError}=await import('./helpers.js');
+  assert.match(urlImportError('source_deleted'),/回收站恢复/);
+  assert.match(urlImportError('url_fee_changed'),/费用上限已变化/);
+  assert.match(urlImportError('unexpected_code'),/请求未能完成/);
+  assert.match(urlImportError(undefined),/结果未确认/);
+});
+
 
 test('上传阶段可恢复且未知提交仍被阻止', async ()=> {
   const {statusText, taskControls, taskActionLabel, uploadRecoveryText} = await import('./helpers.js');

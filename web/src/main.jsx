@@ -12,6 +12,7 @@ import {MediaTypeBadge} from './media-type-badge';
 import {TaskList} from './task-list';
 import {BudgetPanel} from './budget-panel';
 import {ProcessingSettings} from './processing-settings';
+import {UrlImport} from './url-import';
 import {isUnclassifiedSource, UNCLASSIFIED_TOPIC} from './management-helpers';
 import {DocumentView, VideoNoteView} from './document-view';
 import {connectionText, validReview, errorText, textValue, uploadError, statusText, formatDate, htmlBodyPreview} from './helpers';
@@ -463,6 +464,7 @@ function App() {
           {files.map((file,i)=><p key={i}>{file.name}</p>)}<label><input type="checkbox" checked={rights} onChange={event=>setRights(event.target.checked)}/>我确认有权导入并处理这些文件</label>
           <div className="actions"><button className="primary" disabled={busy||!rights||!files.length} onClick={()=>run(upload)}>上传文件</button><button onClick={()=>navigate('tasks')}>查看任务</button></div>
           <div role="status">{uploads.map((value,i)=><p key={i}>{value}</p>)}</div>
+          <UrlImport api={api} config={session.config.web_url_import} disabled={busy} onTasks={()=>navigate('tasks')} onOpen={open} onChanged={refresh}/>
           <details><summary>抖音分享链接</summary><DouyinPanel api={api} opened={open} pollInterval={session.config.poll_interval_ms} disabled={busy}/></details>
           <FavoritesPanel api={api} pollInterval={session.config.poll_interval_ms} disabled={busy} dock={importDock}/>
           <details><summary>上传Obsidian更新</summary><ObsidianPanel api={api} applied={id=>obsidianApplied(id,renderNavigation)} disabled={busy}/></details>
@@ -492,6 +494,7 @@ function App() {
             }}>{detail.viewing_history?'查看审核记录':'前往审核'}</button>}
             {source.original_title && source.original_title!==source.title && source.original_title!==source.original_name &&
               <p className="muted">原标题 {source.original_title}</p>}
+            {source.web_origin&&<p className="muted">来源：{/^https?:\/\//i.test(source.web_origin.final_url||source.web_origin.url||'')?<a href={source.web_origin.final_url||source.web_origin.url} target="_blank" rel="noopener noreferrer">{source.web_origin.final_url||source.web_origin.url}</a>:'链接不可用'}{source.web_origin.fetched_at&&<> · 抓取时间 <time dateTime={source.web_origin.fetched_at}>{formatDate(source.web_origin.fetched_at,session.config.display_timezone)}</time></>}</p>}
             {current&&detail.versions?.length>1&&<label>查看版本 <select disabled={busy} value={detail.viewing_history?current.id:''} onChange={event=>open(source.id,{versionId:event.target.value||null})}><option value="">当前版本</option>{detail.versions.filter(version=>version.id!==source.current_version_id).slice().reverse().map(version=><option key={version.id} value={version.id}>{formatDate(version.created_at,session.config.display_timezone)} · {version.output_kind==='human_edited'?'人工修订':'处理结果'}{version.content_pruned_at?' · 内容已清理':''}</option>)}</select></label>}
             {detail.viewing_history&&<p className="notice">{current.content_pruned_at?'此历史版本的内容已清理，保留版本信息和审核记录。':<>正在查看历史版本，仅供阅读。 <a href={'/api/versions/'+current.id+'/export'}>下载此版本 Markdown 与证据</a></>}</p>}
             {!current?.content_pruned_at&&detail.media?.status==='removed'&&<p className="muted">原视频已超过保留期并清理，整理内容和证据仍可查看。</p>}

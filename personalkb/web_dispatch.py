@@ -16,6 +16,7 @@ from .video_journal import initialize_chat_attempts, is_chat_stage, legacy_uploa
 from .video_recovery import (PARTIAL_MEDIA_ERRORS, TERMINAL_ASR_ERRORS, can_rebuild_media, can_use_visual_only,
                              media_workspace, terminal_asr_stage)
 from .workflow import ROOT, _root
+from .web_url_import import web_url_retry
 
 VIDEO_RECOVERY_MODES = ('visual-only', 'rebuild-media')
 MODEL_RECOVERY_DISPATCH_MODES = ('recover-model', 'recover-album-text')
@@ -362,6 +363,8 @@ class WebDispatcher:
                 if not self.config['live_video_enabled']: raise WorkflowError('video_disabled')
                 if not c.execute('SELECT 1 FROM favorites_conversion WHERE task_id=?', (task_id,)).fetchone():
                     raise WorkflowError('invalid_state')
+            elif web_url_retry(c, task_id, allow_paid, self.config):
+                processing_mode = 'model'
             elif source['kind']=='html' and processing_mode=='model':
                 if not self.config.get('live_html_enabled',False): raise WorkflowError('html_model_disabled')
                 if not allow_paid: raise WorkflowError('paid_consent_required')
@@ -416,6 +419,14 @@ class WebDispatcher:
             self.store._recover(c, now)
             # Only a stale dispatch whose domain task never began can requeue.
             c.execute("UPDATE web_dispatch SET state='pending',owner=NULL WHERE state='working' AND claimed<=? AND task_id IN (SELECT id FROM tasks WHERE status='queued')", (now-self.config['dispatch_recovery_seconds'],))
+            # A URL task that committed its version just before an interruption
+            # can safely replay file synchronization without re-running the model.
+            c.execute("""UPDATE web_dispatch SET state='pending',mode='web-sync',owner=NULL
+                WHERE state='working' AND task_id IN (
+                    SELECT t.id FROM tasks t JOIN web_url_imports w ON w.task_id=t.id
+                    JOIN content_sync cs ON cs.source_id=t.source_id
+                    WHERE t.status='succeeded' AND w.duplicate_task_id IS NULL
+                    AND cs.generation<>cs.synced_generation)""")
             c.execute("UPDATE web_dispatch SET state='done' WHERE state='working' AND task_id IN (SELECT id FROM tasks WHERE status='succeeded')")
             # With the execution lock held, a working dispatch whose task is
             # still interrupted can expose recovery again without resending.
@@ -508,6 +519,14 @@ class WebDispatcher:
             source = self.store._row(c,'sources',task['source_id'])
             if source['deleted']: raise WorkflowError('source_deleted')
             if task_is_archived(c, task_id): raise WorkflowError('task_archived')
+            if task['status'] == 'succeeded' and c.execute(
+                "SELECT 1 FROM web_dispatch WHERE task_id=? AND state='error' AND error_code='url_sync_pending'",
+                (task_id,),
+            ).fetchone():
+                c.execute("""UPDATE web_dispatch SET mode='web-sync',state='pending',
+                             requested=?,claimed=NULL,owner=NULL,error_code=NULL WHERE task_id=?""",
+                          (time.time(), task_id))
+                return {'task_id': task_id, 'dispatch_state': 'pending', 'duplicate': False}
             if source['kind'] in ('video', 'mp4'):
                 if not self.config['live_video_enabled']: raise WorkflowError('video_disabled')
                 if not allow_paid: raise WorkflowError('paid_consent_required')
@@ -529,7 +548,9 @@ class WebDispatcher:
                 raise WorkflowError('invalid_state')
             old=c.execute('SELECT processing_mode FROM web_dispatch WHERE task_id=?',(task_id,)).fetchone()
             chosen=processing_mode if processing_mode is not None else (old['processing_mode'] if old else 'preview')
-            if source['kind']=='html' and chosen=='model':
+            if web_url_retry(c, task_id, allow_paid, self.config):
+                chosen = 'model'
+            elif source['kind']=='html' and chosen=='model':
                 if not self.config.get('live_html_enabled',False): raise WorkflowError('html_model_disabled')
                 if not allow_paid: raise WorkflowError('paid_consent_required')
             c.execute("UPDATE tasks SET status='queued',error_code=NULL WHERE id=?", (task_id,))
@@ -567,16 +588,26 @@ class WebDispatcher:
             source = self.store.get_source(task['source_id'])
             if source['deleted']: raise WorkflowError('source_deleted')
             resume = job['mode'] in ('resume', *MODEL_RECOVERY_DISPATCH_MODES, 'visual-only')
-            expected = 'needs_attention' if resume else 'queued'
+            syncing_url = job['mode'] == 'web-sync'
+            expected = 'succeeded' if syncing_url else 'needs_attention' if resume else 'queued'
             if task['status'] != expected: raise WorkflowError('invalid_state')
-            if source['kind'] == 'html':
+            if syncing_url:
+                try:
+                    self.store.sync_source(source['id'])
+                except (OSError, WorkflowError):
+                    raise WorkflowError('url_sync_pending') from None
+                self.service.web_urls.check_sync(source['id'])
+            elif source['kind'] == 'html':
                 if job['processing_mode']=='model':
                     if not self.config.get('live_html_enabled',False): raise WorkflowError('html_model_disabled')
                     from .html_pipeline import run_html, load_html_config
                     from .workflow import ROOT
                     from tools.demo_setup import dotenv
                     keys=dotenv(ROOT/self.config['env_file']);keys.update(os.environ)
-                    run_html(self.service.wc,load_html_config(ROOT/self.config['html_pipeline_config']),keys,task_id=tid,resume=job['mode']=='resume')
+                    web_job = self.service.web_urls.find_job(tid)
+                    run_html(self.service.wc,load_html_config(ROOT/self.config['html_pipeline_config']),keys,
+                             task_id=tid,resume=job['mode']=='resume', web_job=web_job,
+                             web_urls=self.service.web_urls)
                 else:
                     from .workflow import run_once
                     result = run_once(self.service.wc, worker_id='web-html', task_id=tid)

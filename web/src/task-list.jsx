@@ -12,6 +12,17 @@ const statusOptions={
 const actionNames={start:'开始',resume:'恢复',retry:'重试',cancel:'取消'};
 const htmlModes={preview:'离线正文预览',model:'模型摘要与笔记'};
 const failureReasons={
+  url_target_blocked:'网页地址或跳转目标不允许访问。',
+  url_redirect_limit:'网页跳转次数超过上限。',
+  url_http_error:'网页服务器返回错误，请检查链接。',
+  url_access_required:'网页需要登录、付费或验证，无法读取。',
+  url_not_html:'链接返回的内容不是 HTML 网页。',
+  url_body_too_large:'网页内容超过读取上限。',
+  url_timeout:'读取网页超时，请稍后重试。',
+  url_fetch_failed:'无法读取网页，请检查链接和网络。',
+  url_no_content:'网页未提供可提取的正文。',
+  url_budget_exceeded:'网页整理所需费用超过本次授权或项目预算。',
+  url_sync_pending:'网页内容保存尚未完成，可以重试保存。',
   asr_upload_limit_exceeded:'音频大小超过当前上传上限',
   file_too_large:'音频文件超过上传大小限制',
   invalid_frame:'画面帧无效，视频抽帧失败。',
@@ -106,13 +117,14 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
   const html=item?.kind==='html';
   const knownKind=video||album||html;
   const metadata=[task.reprocess&&'重新转写',item?.deleted&&'来源在回收站'].filter(Boolean).join(' · ');
-  const title=item?.title||item?.original_name||'来源资料不可用';
-  const paidNeeded=video||(!album&&mode==='model');
-  const enabled=video||album?config.live_video_enabled:mode!=='model'||config.live_html_enabled;
+  const title=item?.title||item?.original_name||(task.stage==='web_fetch'?'网页导入任务':'来源资料不可用');
+  const syncOnly=task.web_url_import&&task.stage==='web_sync'&&task.error_code==='url_sync_pending';
+  const paidNeeded=!syncOnly&&(video||(!album&&mode==='model'));
+  const enabled=syncOnly||(video||album?config.live_video_enabled:mode!=='model'||config.live_html_enabled);
   const showAction=action&&(action==='cancel'||item&&!item.deleted);
   const retryNeedsConsent=showAction&&action==='retry'&&paidNeeded&&enabled&&!paid;
   const status=taskStatus(task,queuedForProcessing);
-  const label=status==='attention'?statusText(task.status):statusOptions[status]||statusText(task.status);
+  const label=task.awaiting_review?'待审核':task.stage==='web_duplicate'?'已有网页资料':status==='attention'?statusText(task.status):statusOptions[status]||statusText(task.status);
   const progress=progressText(task.progress,task.status);
   const stageText=value=>album&&/^vision-\d+$/.test(value)?`图文识别 · 图 ${value.slice(7)}`:statusText(value);
   const stage=task.stage?stageText(task.stage):'';
@@ -124,7 +136,7 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
   const previousModelError=diagnostic?.code&&diagnostic.code!==problem?diagnostic.code:null;
   const audioFits=task.processing_limit?.actual!=null&&task.processing_limit.actual<=task.processing_limit.limit;
   const summary=audioFits?'音频符合当前上传上限':reason&&reason.startsWith('操作失败：')&&diagnostic?.code!==problem?'查看详情了解原因':reason;
-  const budgetBlocked=problem==='budget_invalid_or_exceeded'||problem==='favorites_budget_exceeded';
+  const budgetBlocked=problem==='budget_invalid_or_exceeded'||problem==='favorites_budget_exceeded'||problem==='url_budget_exceeded';
   const budgetBlock=task.budget_block;
   const detailId='task-detail-'+task.id;
   const recovery=task.model_recovery;
@@ -178,8 +190,8 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
         ?<RetryConsentHint taskId={task.id} label={recoveryAction} prompt="继续处理前，请在「处理设置」勾选同意模型费用。"/>
         :<button type="button" disabled={busy||!enabled} onClick={()=>onAction(task.id,videoRecovery.mode,{allow_paid:true})}>{recoveryAction}</button>)}
       {retryNeedsConsent?<RetryConsentHint taskId={task.id}/>:showAction&&<button type="button" disabled={busy||(action!=='cancel'&&paidNeeded&&(!paid||!enabled))}
-        onClick={()=>onAction(task.id,action,action==='cancel'?{}:{allow_paid:paid,processing_mode:video?'preview':mode})}>{taskActionLabel(task,action)||actionNames[action]}</button>}
-      {item&&!item.deleted&&<button type="button" onClick={()=>open(item.id,{versionId:task.view_version_id})}>{task.viewing_history?'查看旧版本':task.view_version_id||task.status!=='succeeded'?'查看资料':'查看当前资料'}</button>}
+        onClick={()=>onAction(task.id,action,action==='cancel'?{}:{allow_paid:paid,processing_mode:video?'preview':mode})}>{syncOnly&&action==='retry'?'重试保存':taskActionLabel(task,action)||actionNames[action]}</button>}
+      {item&&!item.deleted&&(!task.web_url_import||task.view_version_id)&&<button type="button" onClick={()=>open(item.id,{versionId:task.view_version_id})}>{task.viewing_history?'查看旧版本':task.view_version_id||task.status!=='succeeded'?'查看资料':'查看当前资料'}</button>}
       {(task.archived||task.can_archive)&&<button type="button" disabled={busy}
         onClick={()=>onAction(task.id,task.archived?'unarchive':'archive',{})}>{task.archived?'取消归档':'归档'}</button>}
       <button type="button" aria-expanded={expanded} aria-controls={expanded?detailId:undefined} onClick={toggle}>{expanded?'收起详情':'详情'}</button>
