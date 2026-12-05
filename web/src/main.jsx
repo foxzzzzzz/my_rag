@@ -578,6 +578,7 @@ function App() {
                 {transcriptNotice?<p className="muted">{transcriptNotice}</p>:selectedTab==='notes'&&isVideo(source.kind)
                   ? <VideoNoteView key={current.id} value={textValue(result.notes)||'暂无此项内容'}/>
                   : <DocumentView structureSummary={selectedTab==='summary'&&!preview}
+                  repairSplitTables={selectedTab==='body'&&['litemarkdown','mp2md'].includes(source.web_origin?.provider)}
                   summaryStructure={result.summary_structure}
                   value={(selectedTab==='summary'&&preview?preview.text:textValue(result[selectedTab]))||'暂无此项内容'}/>}
                 {selectedTab==='summary'&&preview?.omitted&&<p className="muted">… 后续内容已省略，可切换到「正文」查看。</p>}

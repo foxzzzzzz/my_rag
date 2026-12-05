@@ -24,11 +24,15 @@ function Blocks({blocks}) {
 </pre>;
     if(block.type==='list') return <List key={i} block={block}/>;
     if(block.type==='quote') return <blockquote key={i}><Blocks blocks={block.blocks}/></blockquote>;
-    if(block.type==='table') return <div className="table-scroll" key={i}>
+    if(block.type==='table') return <div className={block.headerGroups?'table-scroll table-scroll--grouped':'table-scroll'} key={i}
+      tabIndex={block.headerGroups?0:undefined} role={block.headerGroups?'region':undefined}
+      aria-label={block.headerGroups?'分组表格':undefined}>
 <table>
+{block.headerGroups?.map(({colSpan},j)=><colgroup key={j} span={colSpan||1}/>)}
 <thead>
+{block.headerGroups&&<tr>{block.headerGroups.map(({text,...span},j)=><th key={j} {...span}><Inline text={text}/></th>)}</tr>}
 <tr>{block.rows[0].map((x,j)=>
-<th key={j}>
+<th key={j} scope="col">
 <Inline text={x}/>
 </th>)}</tr>
 </thead>
@@ -44,9 +48,9 @@ function Blocks({blocks}) {
 </p>;
   });
 }
-export function DocumentView({value,structureSummary,summaryStructure}) {
+export function DocumentView({value,structureSummary,summaryStructure,repairSplitTables}) {
   const blocks=structureSummary && structuredSummaryBlocks(summaryStructure);
-  return <div className="document-reader"><Blocks blocks={blocks||parseDocument(value,{structureSummary})}/></div>;
+  return <div className="document-reader"><Blocks blocks={blocks||parseDocument(value,{structureSummary,repairSplitTables})}/></div>;
 }
 
 export function VideoNoteView({value}) {

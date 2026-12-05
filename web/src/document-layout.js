@@ -171,6 +171,69 @@ function isTable(lines,i) {
   const header=cells(lines[i]), separator=cells(lines[i+1]);
   return header.delimited&&header.values.length===separator.values.length&&separator.values.every(cell=>/^:?-{3,}:?$/.test(cell));
 }
+
+function readSplitTableRow(lines,start) {
+  if(lines[start]!=='|')return null;
+  const values=[];
+  let next=start+1;
+  while(next<lines.length){
+    let valueIndex=next;
+    while(valueIndex<lines.length&&!lines[valueIndex].trim())valueIndex++;
+    if(valueIndex===lines.length)break;
+    const line=lines[valueIndex];
+    const cell=cells(line);
+    if(cell.delimited||/^\s*(?:```|~~~|#{1,6}\s|>)/.test(line))break;
+    let end=valueIndex+1;
+    while(end<lines.length&&!lines[end].trim())end++;
+    if(end===lines.length||!/^\s+\|[ \t]*$/.test(lines[end]))break;
+    values.push(cell.values[0]);
+    next=end+1;
+  }
+  return values.length?{values,next}:null;
+}
+
+function isSplitTableHeader(lines,row) {
+  if(row.values.length<2||row.next>=lines.length)return false;
+  const separator=cells(lines[row.next]);
+  return separator.framed&&separator.values.length===row.values.length&&
+    separator.values.every(value=>/^:?-{3,}:?$/.test(value));
+}
+
+function readSplitTable(lines,start) {
+  const header=readSplitTableRow(lines,start);
+  if(!header||!isSplitTableHeader(lines,header))return null;
+
+  let next=header.next+1;
+  let row=readSplitTableRow(lines,next);
+  if(!row)return null;
+  const rows=[header.values];
+  let headerGroups;
+  let columns=header.values.length;
+  // The converter dropped the merged-cell widths. Restore only the layout
+  // confirmed by the complete header signature of the published benchmark.
+  if(header.values.join('|')==='Method|Embedding|Generation|Joint'&&
+      row.values.join('|')==='ImageRet.|TextRet.|Math|VQA|OCR'&&!isSplitTableHeader(lines,row)){
+    headerGroups=[
+      {text:header.values[0],rowSpan:2,scope:'col'},
+      {text:header.values[1],colSpan:2,scope:'colgroup'},
+      {text:header.values[2],colSpan:3,scope:'colgroup'},
+      {text:header.values[3],rowSpan:2,scope:'col'},
+    ];
+    rows[0]=row.values;
+    columns=row.values.length+2;
+    next=row.next;
+    row=readSplitTableRow(lines,next);
+  }
+  // A row followed by a separator belongs to the next table.
+  while(row&&!isSplitTableHeader(lines,row)){
+    if(row.values.length!==columns)return null;
+    rows.push(row.values);
+    next=row.next;
+    row=readSplitTableRow(lines,next);
+  }
+  if(rows.length<2)return null;
+  return {block:{type:'table',rows,...(headerGroups&&{headerGroups})},next};
+}
 function readList(lines, start, indent, depth=0) {
   const first=listMarker(lines[start]);
   const ordered=!!first[3], items=[]; let i=start;
@@ -202,7 +265,7 @@ export function structuredSummaryBlocks(summary) {
   return blocks;
 }
 
-export function parseDocument(value, {structureSummary=false, depth=0}={}) {
+export function parseDocument(value, {structureSummary=false, depth=0, repairSplitTables=false}={}) {
   const lines = String(value || '').replace(/\r\n?/g, '\n').split('\n');
   const blocks = []; let i = 0;
   const beginsBlock = index => /^(#{1,6}\s|```)/.test(lines[index])||/^\s*>/.test(lines[index])&&depth<MAX_BLOCK_DEPTH||!!listMarker(lines[index])||isTable(lines,index);
@@ -222,6 +285,10 @@ export function parseDocument(value, {structureSummary=false, depth=0}={}) {
       }
       blocks.push({type:'table',rows});
       continue;
+    }
+    if(repairSplitTables&&line==='|'){
+      const table=readSplitTable(lines,i);
+      if(table){blocks.push(table.block);i=table.next;continue;}
     }
     if(/^\s*>/.test(line)&&depth<MAX_BLOCK_DEPTH) {const quoted=[];while(i<lines.length&&/^\s*>/.test(lines[i]))quoted.push(lines[i++].replace(/^\s*> ?/,''));blocks.push({type:'quote',blocks:parseDocument(quoted.join('\n'),{depth:depth+1})});continue;}
     const marker=listMarker(line);if(marker){const result=readList(lines,i,marker[1].length);blocks.push(result.block);i=result.next;continue;}

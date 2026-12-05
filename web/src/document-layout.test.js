@@ -185,6 +185,65 @@ test('表格内未闭合的反引号保留为普通文本',()=>{
   const [table]=parseDocument('| A | B |\n| --- | --- |\n| 写法 ` | 说明 |');
   assert.deepEqual(table.rows[1],['写法 `','说明']);
 });
+
+const splitRow = values => '|\n' + values.map(value=>`\n${value}\n\n |\n`).join('');
+
+test('还原微信保存的断行双层表头，不移动指标数值或表后的文字',()=>{
+  const headings=['ImageRet.','TextRet.','Math','VQA','OCR'];
+  const before=['ULME','34.13','32.78','28.16','41.46','58.93','38.15'];
+  const after=['WePM','41.30','35.90','58.60','60.84','81.18','52.74'];
+  const source='比较结果\n\n'+splitRow(['Method','Embedding','Generation','Joint'])+
+    '| --- | --- | --- | --- |\n'+splitRow(headings)+splitRow(before)+splitRow(after)+'\n表 1｜实验结果';
+  const blocks=parseDocument(source.replaceAll('\n','\r\n'),{repairSplitTables:true});
+  assert.deepEqual(blocks.map(block=>block.type),['paragraph','table','paragraph']);
+  assert.deepEqual(blocks[1].headerGroups,[
+    {text:'Method',rowSpan:2,scope:'col'}, {text:'Embedding',colSpan:2,scope:'colgroup'},
+    {text:'Generation',colSpan:3,scope:'colgroup'}, {text:'Joint',rowSpan:2,scope:'col'},
+  ]);
+  assert.deepEqual(blocks[1].rows,[headings,before,after]);
+  assert.equal(blocks[2].text,'表 1｜实验结果');
+  assert.ok(!parseDocument(source).some(block=>block.type==='table'));
+});
+
+test('恢复列数一致的断行表格，保留标准表格以及转义的竖线',()=>{
+  const source=splitRow(['列一','列二'])+'| --- | :---: |\n'+splitRow(['a\\|b','`x|y`'])+
+    '\n| A | B |\n| --- | --- |\n| 1 | 2 |';
+  const blocks=parseDocument(source,{repairSplitTables:true});
+  assert.deepEqual(blocks.map(block=>block.rows),[
+    [['列一','列二'],['a|b','`x|y`']], [['A','B'],['1','2']],
+  ]);
+});
+
+test('两张断行表格紧邻时按各自表头分开，列数相同或不同时均保留行列',()=>{
+  const first=[['列一','列二'],['1','2']];
+  for(const second of [[['组甲','组乙'],['3','4']], [['甲','乙','丙'],['3','4','5']]]){
+    const splitTable=([header,row])=>splitRow(header)+`| ${header.map(()=>'---').join(' | ')} |\n`+splitRow(row);
+    const blocks=parseDocument(splitTable(first)+splitTable(second),{repairSplitTables:true});
+    assert.deepEqual(blocks.map(({type,rows})=>({type,rows})),[
+      {type:'table',rows:first}, {type:'table',rows:second},
+    ]);
+  }
+});
+
+test('双层表头之后紧邻普通断行表格时，两张表独立保留',()=>{
+  const outer=['Method','Embedding','Generation','Joint'];
+  const inner=['ImageRet.','TextRet.','Math','VQA','OCR'];
+  const values=['WePM','41.30','35.90','58.60','60.84','81.18','52.74'];
+  const source=splitRow(outer)+'| --- | --- | --- | --- |\n'+splitRow(inner)+splitRow(values)+
+    splitRow(['类别','数值'])+'| --- | --- |\n'+splitRow(['实验','1']);
+  const blocks=parseDocument(source,{repairSplitTables:true});
+  assert.deepEqual(blocks.map(block=>block.rows),[[inner,values],[['类别','数值'],['实验','1']]]);
+  assert.deepEqual(blocks[0].headerGroups.map(cell=>cell.colSpan||1),[1,2,3,1]);
+  assert.equal(blocks[1].headerGroups,undefined);
+});
+
+test('断行格式列数不匹配或在代码围栏内时保留原始文本',()=>{
+  const malformed=splitRow(['组甲','组乙'])+'| --- | --- |\n'+splitRow(['甲','乙','丙']);
+  assert.deepEqual(parseDocument(malformed,{repairSplitTables:true}),parseDocument(malformed));
+  const fenced='```\n'+splitRow(['甲','乙'])+'| --- | --- |\n'+splitRow(['1','2'])+'```';
+  assert.equal(parseDocument(fenced,{repairSplitTables:true})[0].type,'code');
+});
+
 test('空行后仍可连接同级和缩进的列表项',()=>{
  const [list]=parseDocument('1. 父\n\n  1. 子\n\n2. 后');assert.equal(list.items.length,2);assert.equal(list.items[0].children[0].items[0].text,'子');
 });

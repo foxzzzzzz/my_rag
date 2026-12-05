@@ -37,6 +37,8 @@ a { color:var(--accent) }
 .document-reader { font-size:var(--body-size); line-height:1.8; overflow-wrap:anywhere; max-width:80ch }
 .document-reader pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--app-bg); padding:12px }
 .table-scroll { overflow:auto }
+.table-scroll--grouped table { max-width:none; white-space:nowrap }
+.table-scroll--grouped th[scope="colgroup"] { text-align:center }
 table { border-collapse:collapse; max-width:100% }
 td,th { border:1px solid var(--border); padding:7px 12px; text-align:left }
 details { margin:12px 0 }
