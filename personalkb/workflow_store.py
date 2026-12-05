@@ -57,6 +57,14 @@ CREATE TABLE IF NOT EXISTS task_results (task_id TEXT PRIMARY KEY, version_id TE
 CREATE TABLE IF NOT EXISTS web_url_imports (task_id TEXT PRIMARY KEY, url TEXT NOT NULL, max_cost_cny TEXT NOT NULL, final_url TEXT, fetched_at TEXT, duplicate_task_id TEXT);
 CREATE INDEX IF NOT EXISTS web_url_inputs ON web_url_imports(url);
 CREATE INDEX IF NOT EXISTS web_url_targets ON web_url_imports(final_url);
+CREATE TABLE IF NOT EXISTS web_url_attempts (
+    task_id TEXT NOT NULL, round INTEGER NOT NULL, provider TEXT NOT NULL, status TEXT NOT NULL,
+    reason TEXT, started REAL NOT NULL, submitted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(task_id,round,provider));
+CREATE INDEX IF NOT EXISTS web_url_attempt_limits ON web_url_attempts(provider,submitted,started);
+CREATE TABLE IF NOT EXISTS web_url_recoveries (
+    original_task_id TEXT PRIMARY KEY, original_source_id TEXT NOT NULL UNIQUE,
+    original_version_id TEXT NOT NULL, recovery_task_id TEXT NOT NULL UNIQUE, completed_at TEXT);
 CREATE TABLE IF NOT EXISTS favorites_manual_album_extensions (queue_seq INTEGER PRIMARY KEY, image_count INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS favorites_limit_settings (
     id INTEGER PRIMARY KEY CHECK(id=1), max_images INTEGER NOT NULL CHECK(max_images>0),
@@ -67,6 +75,14 @@ CREATE TABLE IF NOT EXISTS favorites_limit_changes (
     changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
 CREATE TRIGGER IF NOT EXISTS tasks_updated AFTER UPDATE ON tasks BEGIN UPDATE tasks SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=NEW.id; END;''')
         with self._tx() as c:
+            url_columns = {r[1] for r in c.execute('PRAGMA table_info(web_url_imports)')}
+            for column, definition in (
+                ('allow_third_party', 'INTEGER NOT NULL DEFAULT 0'),
+                ('fetch_round', 'INTEGER NOT NULL DEFAULT 0'),
+                ('provider', 'TEXT'),
+            ):
+                if column not in url_columns:
+                    c.execute(f'ALTER TABLE web_url_imports ADD COLUMN {column} {definition}')
             if 'content_pruned_at' not in [r[1] for r in c.execute('PRAGMA table_info(versions)')]:
                 c.execute('ALTER TABLE versions ADD COLUMN content_pruned_at TEXT')
             settings_columns = {r[1] for r in c.execute('PRAGMA table_info(favorites_limit_settings)')}
@@ -313,6 +329,9 @@ CREATE TRIGGER IF NOT EXISTS tasks_updated AFTER UPDATE ON tasks BEGIN UPDATE ta
             if s['current_version_id']!=version_id: raise WorkflowError('version_conflict')
             v=self._row(c,'versions',version_id)
             if v['source_id']!=source_id or v['content_sha256']!=content_sha256: raise WorkflowError('version_conflict')
+            if decision == 'approve' and c.execute('SELECT 1 FROM web_url_recoveries WHERE original_source_id=?',
+                                                  (source_id,)).fetchone():
+                raise WorkflowError('wechat_recovery_not_available')
             old=c.execute('SELECT * FROM reviews WHERE id=?',(rid,)).fetchone()
             vals=(source_id,version_id,content_sha256,score,decision,reviewer,note,tags,title_request)
             if old:

@@ -425,8 +425,10 @@ class WebDispatcher:
                 WHERE state='working' AND task_id IN (
                     SELECT t.id FROM tasks t JOIN web_url_imports w ON w.task_id=t.id
                     JOIN content_sync cs ON cs.source_id=t.source_id
+                    LEFT JOIN web_url_recoveries recovery ON recovery.recovery_task_id=t.id
                     WHERE t.status='succeeded' AND w.duplicate_task_id IS NULL
-                    AND cs.generation<>cs.synced_generation)""")
+                    AND (cs.generation<>cs.synced_generation
+                         OR recovery.recovery_task_id IS NOT NULL AND recovery.completed_at IS NULL))""")
             c.execute("UPDATE web_dispatch SET state='done' WHERE state='working' AND task_id IN (SELECT id FROM tasks WHERE status='succeeded')")
             # With the execution lock held, a working dispatch whose task is
             # still interrupted can expose recovery again without resending.
@@ -465,6 +467,8 @@ class WebDispatcher:
         with self.store._tx() as c:
             s=self.store._row(c,'sources',source_id)
             if s['deleted']: raise WorkflowError('source_deleted')
+            if c.execute('SELECT 1 FROM web_url_recoveries WHERE original_source_id=?', (source_id,)).fetchone():
+                raise WorkflowError('wechat_recovery_not_available')
             video = not html_only and s['kind'] in ('video', 'mp4')
             if video:
                 if not self.config['live_video_enabled']: raise WorkflowError('video_disabled')
@@ -512,8 +516,10 @@ class WebDispatcher:
             c.execute("UPDATE web_dispatch SET state='cancelled',owner=NULL WHERE task_id=?", (task_id,))
             return {'id':task_id,'source_id':task['source_id'],'status':'cancelled'}
 
-    def retry(self, task_id, allow_paid=False, processing_mode=None):
-        if type(allow_paid) is not bool or processing_mode not in (None,'preview','model'): raise WorkflowError('invalid_request')
+    def retry(self, task_id, allow_paid=False, processing_mode=None, *, allow_third_party=False, max_cost_cny=None):
+        if (type(allow_paid) is not bool or type(allow_third_party) is not bool
+                or processing_mode not in (None,'preview','model')):
+            raise WorkflowError('invalid_request')
         with self.store._tx() as c:
             task = self.store._row(c,'tasks',task_id)
             source = self.store._row(c,'sources',task['source_id'])
@@ -548,7 +554,8 @@ class WebDispatcher:
                 raise WorkflowError('invalid_state')
             old=c.execute('SELECT processing_mode FROM web_dispatch WHERE task_id=?',(task_id,)).fetchone()
             chosen=processing_mode if processing_mode is not None else (old['processing_mode'] if old else 'preview')
-            if web_url_retry(c, task_id, allow_paid, self.config):
+            if web_url_retry(c, task_id, allow_paid, self.config, new_round=True,
+                             allow_third_party=allow_third_party, max_cost_cny=max_cost_cny):
                 chosen = 'model'
             elif source['kind']=='html' and chosen=='model':
                 if not self.config.get('live_html_enabled',False): raise WorkflowError('html_model_disabled')

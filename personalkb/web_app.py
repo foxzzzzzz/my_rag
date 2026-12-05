@@ -429,11 +429,16 @@ def create_app(workflow_config=None,pipeline_config=None,web_config=None,service
         if action in ('archive', 'unarchive'): return service.dispatcher.set_archived(task_id, action == 'archive')
         if action=='cancel': return service.dispatcher.cancel(task_id)
         if action=='recover-model': return service.dispatcher.recover_model(task_id, payload)
+        if action=='recover-wechat': return await run_in_threadpool(service.web_urls.recover, task_id, payload)
         if action=='reauthorize-favorites':
             return await run_in_threadpool(service.dispatcher.reauthorize_favorites, task_id, payload)
         if action in ('visual-only', 'rebuild-media'):
             return service.dispatcher.recover_video(task_id, action, allow_paid=payload.get('allow_paid', False))
-        if action=='retry': return service.dispatcher.retry(task_id,allow_paid=payload.get('allow_paid',False),processing_mode=payload.get('processing_mode'))
+        if action=='retry':
+            return service.dispatcher.retry(task_id, allow_paid=payload.get('allow_paid', False),
+                                            processing_mode=payload.get('processing_mode'),
+                                            allow_third_party=payload.get('allow_third_party', False),
+                                            max_cost_cny=payload.get('max_cost_cny'))
         elif action not in ('start','resume'): raise WorkflowError('task_not_found')
         return service.dispatcher.enqueue(task_id,mode='resume' if action=='resume' else 'run',allow_paid=payload.get('allow_paid',False),processing_mode=payload.get('processing_mode','preview'))
     @app.post('/api/sources/{source_id}/reviews')

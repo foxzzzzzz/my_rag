@@ -2,7 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {canReauthorize, ReauthorizationDialog} from './budget-panel';
 import {compareTime, TimeSortButton} from './time-sort';
 import {MediaTypeBadge} from './media-type-badge';
-import {errorText, formatDate, formatMediaSize, progressText, statusText, taskControls, taskActionLabel, uploadRecoveryText} from './helpers';
+import {errorText, formatDate, formatMediaSize, progressText, statusText, taskControls, taskActionLabel, uploadRecoveryText, wechatFailureText, webUrlProvider, webUrlAttemptStatus} from './helpers';
 
 const emptyFilters={query:'',status:'',kind:''};
 const statusOptions={
@@ -108,8 +108,9 @@ function RetryConsentHint({taskId,label='重试',prompt='重试前，请在「�
   </span>;
 }
 
-function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onProcessingSettings,onReauthorize,expanded,toggle}) {
+function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onProcessingSettings,onReauthorize,onRefreshSession,onConfirmRecovery,expanded,toggle}) {
   const [recoveryAgreement,setRecoveryAgreement]=useState(null);
+  const [feeRefresh,setFeeRefresh]=useState(false), [feeRefreshing,setFeeRefreshing]=useState(false);
   const {mode,action:defaultAction,queuedForProcessing}=controls;
   const video=['video','mp4'].includes(item?.kind);
   const album=item?.kind==='douyin_album';
@@ -132,7 +133,12 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
   const currentError=task.dispatch?.error_code||task.error_code;
   const recoveryLimit=task.resume_blocked_reason;
   const problem=task.failure_code||(currentError&&currentError!=='unknown_submission'?currentError:diagnostic?.code||currentError||recoveryLimit);
-  const reason=problem&&(uploadRecoveryText(task,problem)||failureReasons[problem]||errorText(400,problem));
+  const reason=problem&&(uploadRecoveryText(task,problem)||wechatFailureText(problem)||failureReasons[problem]||errorText(400,problem));
+  const needsWechatConsent=task.web_url_is_wechat&&problem==='wechat_consent_required'&&config.web_url_import?.wechat_fallback_enabled===true;
+  const wechatFeeChanged=task.web_url_is_wechat&&problem==='url_fee_changed';
+  const retryFee=config.web_url_import?.max_cost_cny;
+  const validRetryFee=feeRefresh&&typeof retryFee==='number'&&Number.isFinite(retryFee)&&retryFee>=0;
+  useEffect(()=>{setFeeRefresh(false);},[task.id,task.error_code,task.dispatch?.error_code]);
   const previousModelError=diagnostic?.code&&diagnostic.code!==problem?diagnostic.code:null;
   const audioFits=task.processing_limit?.actual!=null&&task.processing_limit.actual<=task.processing_limit.limit;
   const summary=audioFits?'音频符合当前上传上限':reason&&reason.startsWith('操作失败：')&&diagnostic?.code!==problem?'查看详情了解原因':reason;
@@ -140,6 +146,11 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
   const budgetBlock=task.budget_block;
   const detailId='task-detail-'+task.id;
   const recovery=task.model_recovery;
+  const webRecovery=task.web_url_recovery;
+  const recoveryFee=config.web_url_import?.max_cost_cny;
+  const recoveryReady=webRecovery?.state==='eligible'&&webRecovery.role==='original'&&!!webRecovery.original_version_id&&
+    config.web_url_import?.enabled===true&&config.web_url_import?.wechat_fallback_enabled===true&&
+    typeof recoveryFee==='number'&&Number.isFinite(recoveryFee)&&recoveryFee>=0&&!task.archived&&item&&!item.deleted;
   const albumTextRetry=recovery?.mode==='retry-album-text';
   const videoRecovery=!queuedForProcessing&&['visual-only','rebuild-media'].includes(task.video_recovery?.mode)?task.video_recovery:null;
   const visualOnly=videoRecovery?.mode==='visual-only';
@@ -181,6 +192,9 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
       {task.updated_at?<time dateTime={task.updated_at}>{formatDate(task.updated_at,config.display_timezone)}</time>:'—'}
     </div>
     <div className="task-actions">
+      {needsWechatConsent&&showAction&&action==='retry'&&<p className="muted">重试时可能将文章链接发送给 LiteMarkdown 或 mp2md 获取正文；点击重试即同意第三方处理链接，解析不收费。</p>}
+      {wechatFeeChanged&&showAction&&action==='retry'&&<p className="muted">模型费用上限已变化。{validRetryFee?`当前单次上限 ¥${retryFee}，点击重试即同意该上限。`:null}</p>}
+      {wechatFeeChanged&&showAction&&action==='retry'&&!validRetryFee&&<button type="button" disabled={busy||feeRefreshing} onClick={async()=>{setFeeRefreshing(true);try{await onRefreshSession();setFeeRefresh(true);}catch{}finally{setFeeRefreshing(false);}}}>{feeRefreshing?'正在刷新…':'刷新费用上限'}</button>}
       {recovery&&!expanded&&item&&!item.deleted&&!task.archived&&<button type="button" onClick={toggle}>{albumTextRetry?'仅重试文本汇总':'处理模型请求'}</button>}
       {showReauthorization&&<button type="button" disabled={busy}
         onClick={()=>onReauthorize({...reauthorization,task_id:task.id,title})}>重新授权并重试</button>}
@@ -189,8 +203,8 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
       {videoRecovery&&item&&!item.deleted&&!task.archived&&(enabled&&!paid
         ?<RetryConsentHint taskId={task.id} label={recoveryAction} prompt="继续处理前，请在「处理设置」勾选同意模型费用。"/>
         :<button type="button" disabled={busy||!enabled} onClick={()=>onAction(task.id,videoRecovery.mode,{allow_paid:true})}>{recoveryAction}</button>)}
-      {retryNeedsConsent?<RetryConsentHint taskId={task.id}/>:showAction&&<button type="button" disabled={busy||(action!=='cancel'&&paidNeeded&&(!paid||!enabled))}
-        onClick={()=>onAction(task.id,action,action==='cancel'?{}:{allow_paid:paid,processing_mode:video?'preview':mode})}>{syncOnly&&action==='retry'?'重试保存':taskActionLabel(task,action)||actionNames[action]}</button>}
+      {retryNeedsConsent?<RetryConsentHint taskId={task.id}/>:showAction&&<button type="button" disabled={busy||(action!=='cancel'&&paidNeeded&&(!paid||!enabled))||(wechatFeeChanged&&!validRetryFee)}
+        onClick={()=>onAction(task.id,action,action==='cancel'?{}:{allow_paid:paid,processing_mode:video?'preview':mode,...(!syncOnly&&task.web_url_is_wechat&&(task.web_url_third_party_allowed||needsWechatConsent)?{allow_third_party:true}:{}),...(wechatFeeChanged&&validRetryFee?{max_cost_cny:retryFee}:{})})}>{syncOnly&&action==='retry'?'重试保存':taskActionLabel(task,action)||actionNames[action]}</button>}
       {item&&!item.deleted&&(!task.web_url_import||task.view_version_id)&&<button type="button" onClick={()=>open(item.id,{versionId:task.view_version_id})}>{task.viewing_history?'查看旧版本':task.view_version_id||task.status!=='succeeded'?'查看资料':'查看当前资料'}</button>}
       {(task.archived||task.can_archive)&&<button type="button" disabled={busy}
         onClick={()=>onAction(task.id,task.archived?'unarchive':'archive',{})}>{task.archived?'取消归档':'归档'}</button>}
@@ -204,6 +218,16 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
       <dt>进度</dt><dd>{queuedForProcessing||task.dispatch?.state==='pending'?'已加入处理队列':progress}</dd>
       {item?.kind==='html'&&<><dt>处理方式</dt><dd>{htmlModes[mode]}</dd></>}
       {problem&&<><dt>{audioFits?'上次失败原因':'当前原因'}</dt><dd>{reason} <code>{problem}</code></dd></>}
+      {webRecovery&&<><dt>微信文章重抓</dt><dd>
+        {webRecovery.state==='eligible'&&webRecovery.role==='original'&&<><p>此前导入的内容可能是微信验证页，可重新获取文章正文。</p>
+          <button type="button" disabled={busy||!recoveryReady} onClick={()=>onConfirmRecovery(task.id,webRecovery.original_version_id,recoveryFee)}>重抓微信文章</button>
+          {!recoveryReady&&<p className="muted">当前无法重抓，请检查网页导入设置及任务状态。</p>}</>}
+        {webRecovery.state==='pending'&&<p>重抓尚未完成，请查看重抓任务的状态和失败原因。{webRecovery.recovery_task_id&&<>重抓任务 ID：<code>{webRecovery.recovery_task_id}</code>。</>}</p>}
+        {webRecovery.state==='ready'&&<p>重抓已完成；原版本为误导入的验证页，仍保留供核查。</p>}
+        {webRecovery.role==='recovery'&&webRecovery.original_task_id&&<p>原任务 ID：<code>{webRecovery.original_task_id}</code></p>}
+        {webRecovery.role==='original'&&webRecovery.state==='ready'&&webRecovery.recovery_task_id&&<p>重抓任务 ID：<code>{webRecovery.recovery_task_id}</code></p>}
+      </dd></>}
+      {Array.isArray(task.web_url_attempts)&&task.web_url_attempts.length>0&&<><dt>读取记录</dt><dd><ol>{task.web_url_attempts.map((attempt,index)=><li key={index}>{webUrlProvider(attempt.provider)}：{webUrlAttemptStatus(attempt.status)}{attempt.reason&&<> · {wechatFailureText(attempt.reason)||failureReasons[attempt.reason]||'读取未完成'}</>}</li>)}</ol></dd></>}
       {task.processing_limit&&<><dt>转写音频上限</dt><dd>
         {task.processing_limit.actual != null && <>音频 {formatMediaSize(task.processing_limit.actual)} · </>}
         当前上限 {formatMediaSize(task.processing_limit.limit)}
@@ -247,7 +271,7 @@ function TaskRow({task,item,controls,config,busy,paid,open,onAction,onBudget,onP
   </article>;
 }
 
-export function TaskList({active,loaded,tasks,sources,config,busy,open,onAction,onBudget,onProcessingSettings,api,onSaved}) {
+export function TaskList({active,loaded,tasks,sources,config,busy,open,onAction,onBudget,onProcessingSettings,onRefreshSession,onConfirmRecovery,api,onSaved}) {
   const [authorization,setAuthorization]=useState(null);
   const [authorizationMessage,setAuthorizationMessage]=useState('');
   const [archived,setArchived]=useState(false);
@@ -345,7 +369,7 @@ export function TaskList({active,loaded,tasks,sources,config,busy,open,onAction,
       </div>}
       {loaded&&!filtered.length&&<p>{filtering?'没有符合筛选条件的任务。':archived?'暂无已归档任务。':'暂无任务，可先导入资料。'}</p>}
       {filtered.map(({task,item,controls})=><TaskRow key={task.id} task={task} item={item} controls={controls}
-        config={config} busy={busy} paid={paid} open={open} onAction={onAction} onBudget={onBudget} onProcessingSettings={onProcessingSettings} onReauthorize={openAuthorization}
+        config={config} busy={busy} paid={paid} open={open} onAction={onAction} onBudget={onBudget} onProcessingSettings={onProcessingSettings} onReauthorize={openAuthorization} onRefreshSession={onRefreshSession} onConfirmRecovery={onConfirmRecovery}
         expanded={expandedId===task.id} toggle={()=>setExpandedId(id=>id===task.id?null:task.id)}/>)}
     </div>
   </section>;

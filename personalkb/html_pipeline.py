@@ -83,10 +83,13 @@ def _guarded_run_html(workflow_config, html_config, keys, *, task_id, resume=Fal
             if db.execute('SELECT 1 FROM web_url_imports WHERE task_id=?', (task_id,)).fetchone():
                 raise WorkflowError('invalid_state')
     if source['kind'] != 'html' or source['deleted']: raise WorkflowError('invalid_source')
+    missing_credentials = False
     if services is None:
         model = c['models']['models']['text']
         ref = c['models']['providers'][model['provider']]['api_key_env']
-        if not isinstance(keys.get(ref), str) or not keys[ref].strip(): raise WorkflowError('missing_model_credentials')
+        missing_credentials = not isinstance(keys.get(ref), str) or not keys[ref].strip()
+        if missing_credentials and not web_job:
+            raise WorkflowError('missing_model_credentials')
     task = _claim(store, task_id, resume)
     token = task['lease_token']; journal = VideoJournal(store)
     try:
@@ -96,6 +99,11 @@ def _guarded_run_html(workflow_config, html_config, keys, *, task_id, resume=Fal
             if source is None:  # The redirect resolved to an existing import.
                 return None
         web_origin = web_urls.source_origin(source['id']) if web_urls else None
+        acquisition = (web_origin or {}).get('provider')
+        if web_job and acquisition and Decimal(web_job['max_cost_cny']) != Decimal(str(c['reserve_cny'])):
+            raise WorkflowError('url_fee_changed')
+        if missing_credentials:
+            raise WorkflowError('missing_model_credentials')
         fingerprint = _bind_strategy(journal, task_id, token, c, ('models','strategy','prices','scheme_id','extractor_version'))
         with store._tx() as db:
             store._lease(db,task_id,token,time.time())
@@ -110,12 +118,22 @@ def _guarded_run_html(workflow_config, html_config, keys, *, task_id, resume=Fal
         with _Heartbeat(store,task_id,token,c['heartbeat_seconds']) as beat:
             store.checkpoint(task_id,token,'extracting_html')
             from .html_extract import extract_html
-            if web_origin:
-                from .web_url_fetch import prepare_main_html
-                html = prepare_main_html(blob.read_bytes()).decode('utf-8')
+            if acquisition and acquisition != 'direct':
+                from .web_url_fetch import extract_wechat_snapshot
+                extracted = extract_wechat_snapshot(blob.read_text(encoding='utf-8'))
+            elif web_origin:
+                from .web_url_fetch import prepare_captured_wechat, prepare_main_html, public_wechat_url
+                raw = blob.read_bytes()
+                final_url = web_origin['final_url'] or web_origin['url']
+                if acquisition == 'direct':
+                    main = prepare_main_html(raw, wechat=True, require_main=True)
+                elif public_wechat_url(web_origin['url']) or public_wechat_url(final_url):
+                    main = prepare_captured_wechat(raw, final_url, web_urls.settings())
+                else:
+                    main = prepare_main_html(raw)
+                extracted = extract_html(main.decode('utf-8'))
             else:
-                html = blob.read_text(encoding=workflow_config['html_encoding'])
-            extracted = extract_html(html)
+                extracted = extract_html(blob.read_text(encoding=workflow_config['html_encoding']))
             body = extracted['body']
             if extracted['svg_context']: body += '\n\n## SVG 原始结构（文本证据）\n' + extracted['svg_context']
             if not body.strip(): raise WorkflowError('empty_output')
@@ -157,7 +175,8 @@ def _guarded_run_html(workflow_config, html_config, keys, *, task_id, resume=Fal
             web_urls.check_sync(source['id'])
         return version
     except Exception as exc:
-        code = exc.code if isinstance(exc, (WorkflowError, ProviderError)) else 'html_processing_failed'
+        from .web_url_fetch import WebUrlError
+        code = exc.code if isinstance(exc, (WorkflowError, ProviderError, WebUrlError)) else 'html_processing_failed'
         try: store.fail(task_id,token,code)
         except WorkflowError: pass
         raise WorkflowError(code) from None

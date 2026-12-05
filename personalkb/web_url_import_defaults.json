@@ -5,12 +5,60 @@
   "max_response_bytes": 2097152,
   "max_text_chars": 45000,
   "min_text_chars": 40,
+  "wechat": {
+    "enabled": true,
+    "order": ["litemarkdown", "mp2md"],
+    "max_title_chars": 300,
+    "quota_timezone_hours": 8,
+    "providers": {
+      "litemarkdown": {
+        "enabled": true,
+        "url": "https://litemarkdown.online/zh/url-to-markdown",
+        "allowed_hosts": ["litemarkdown.online"],
+        "timeout_seconds": 40,
+        "max_response_bytes": 2097152,
+        "input_delay_ms": 9,
+        "daily_limit": 10,
+        "cooldown_seconds": 30
+      },
+      "mp2md": {
+        "enabled": true,
+        "url": "https://mp2md.iamlyx.com/",
+        "allowed_hosts": ["mp2md.iamlyx.com"],
+        "allowed_asset_urls": [
+          "https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/highlight.min.js",
+          "https://cdn.jsdelivr.net/npm/marked@11.1.1/marked.min.js",
+          "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js",
+          "https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css",
+          "https://cdn.jsdelivr.net/npm/github-markdown-css@5.5.0/github-markdown-light.min.css"
+        ],
+        "timeout_seconds": 40,
+        "max_response_bytes": 2097152,
+        "input_delay_ms": 9,
+        "daily_limit": 10,
+        "cooldown_seconds": 0
+      }
+    }
+  },
   "说明": {
     "max_url_length": "提交及跳转 URL 的最大字符数",
     "timeout_seconds": "从解析目标到读完响应的总超时秒数",
     "max_redirects": "一次抓取允许跟随的最多重定向数",
     "max_response_bytes": "网页响应正文的最大字节数，同时受 HTML 工作流上限约束",
     "max_text_chars": "允许送入整理的网页正文最大字符数",
-    "min_text_chars": "可整理网页正文所需的最少字符数"
+    "min_text_chars": "可整理网页正文所需的最少字符数",
+    "wechat.enabled": "微信直读失败时是否允许使用免费转换，验证页拦截独立生效",
+    "wechat.order": "转换服务的尝试顺序",
+    "wechat.max_title_chars": "转换结果的标题长度上限",
+    "wechat.quota_timezone_hours": "本机额度统计按此 UTC 偏移滚动日历日，供应商返回的限制优先",
+    "wechat.providers.*.enabled": "允许使用该转换服务的公开免费页面",
+    "wechat.providers.*.url": "公开转换页面地址",
+    "wechat.providers.*.allowed_hosts": "浏览器可访问的 HTTPS 主机白名单",
+    "wechat.providers.*.allowed_asset_urls": "第三方页面必需的外站资源，浏览器仅允许对所列完整 URL 发起 GET 脚本或样式请求",
+    "wechat.providers.*.timeout_seconds": "一次打开、提交并读取页面结果的总秒数",
+    "wechat.providers.*.max_response_bytes": "可读取的转换结果上限（字节）",
+    "wechat.providers.*.input_delay_ms": "浏览器输入公开文章链接时的逐字符间隔（毫秒）",
+    "wechat.providers.*.daily_limit": "本机每天最多提交次数，默认 LiteMarkdown 低频使用且 mp2md 不超过其公布免费额度",
+    "wechat.providers.*.cooldown_seconds": "本机相邻两次提交的最短间隔（秒）"
   }
 }

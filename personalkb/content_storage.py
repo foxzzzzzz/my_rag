@@ -37,6 +37,8 @@ def render(source, version, status, *, location=None, classification=None, title
     fields={'note_id':source['id'], 'source_id':source['id'], 'version_id':version['id'], 'source_sha256':source['sha256'], 'content_sha256':version['content_sha256'], 'review_status':status, 'scheme_id':clean(r['scheme_id']), 'scheme_version':clean(r['scheme_version']), 'output_kind':r['output_kind']}
     if origin := r.get('web_origin'):
         fields.update(source_url=origin['url'], fetched_url=origin['final_url'], fetched_at=origin['fetched_at'])
+        if origin.get('provider'):
+            fields['fetch_provider'] = origin['provider']
     if classification is not None: fields.update(classification_revision=classification['revision'], topics=classification['topics'], tags=classification['tags'])
     if title_metadata is not None: fields.update(title_metadata)
     front='---\n'+''.join(k+': '+json.dumps(v,ensure_ascii=False)+'\n' for k,v in fields.items())+'---\n\n'

@@ -197,7 +197,7 @@ export function LibraryView({sources,catalog,api,open,changed,disabled,topicId,f
           </ul>}
         </div>
         <div className="library-review" data-review={source.review_status}>
-          {({approve:'已批准',rework:'返工',reject:'拒绝',pending:'待审核'})[source.review_status]||'待审核'}
+          {({approve:'已批准',rework:'返工',reject:'拒绝',pending:'待审核',misimported:'误导入'})[source.review_status]||'待审核'}
         </div>
         {date&&<time className="source-date" dateTime={date}>{formatDate(date,displayTimezone)}</time>}
       </div>;

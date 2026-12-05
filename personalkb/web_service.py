@@ -380,6 +380,8 @@ class WebService:
         return d
     def tasks(self):
         from collections import defaultdict
+        from .web_url_fetch import public_wechat_url
+        from .web_url_import import recoverable_wechat
 
         with self.store._tx() as c:
             rows = c.execute("""SELECT s.id,s.kind,s.original_name,s.deleted,s.current_version_id,
@@ -388,13 +390,26 @@ class WebService:
                 LEFT JOIN source_display_titles d ON d.source_id=s.id
                 LEFT JOIN content_sync cs ON cs.source_id=s.id""").fetchall()
             tasks = [dict(t) for t in c.execute("""SELECT t.*,r.version_id AS result_version_id,p.base_version_id,
-                w.task_id IS NOT NULL AS web_url_import
+                w.task_id IS NOT NULL AS web_url_import, w.url, w.allow_third_party, w.final_url,
+                w.fetched_at, w.provider, w.duplicate_task_id
                 FROM tasks t LEFT JOIN task_results r ON r.task_id=t.id
                 LEFT JOIN video_reprocess p ON p.task_id=t.id
                 LEFT JOIN web_url_imports w ON w.task_id=t.id ORDER BY t.rowid""")]
             reviewed = {row[0] for row in c.execute('SELECT DISTINCT version_id FROM reviews')}
             unsaved_sources = {row['id'] for row in rows if row['synced_generation'] == 0}
+            recoveries = {}
+            for record in c.execute('SELECT * FROM web_url_recoveries'):
+                state = 'ready' if record['completed_at'] else 'pending'
+                link = {key: record[key] for key in ('original_task_id', 'original_version_id', 'recovery_task_id')}
+                recoveries[record['original_task_id']] = dict(link, state=state, role='original')
+                recoveries[record['recovery_task_id']] = dict(link, state=state, role='recovery')
             grouped = defaultdict(list)
+            attempts = defaultdict(list)
+            for row in c.execute('''SELECT a.task_id,a.provider,a.status,a.reason
+                FROM web_url_attempts a JOIN web_url_imports w ON w.task_id=a.task_id
+                WHERE a.round=(SELECT MAX(b.round) FROM web_url_attempts b WHERE b.task_id=a.task_id)
+                ORDER BY a.rowid'''):
+                attempts[row['task_id']].append({key: row[key] for key in ('provider', 'status', 'reason')})
             for task in tasks:
                 grouped[task['source_id']].append(task)
             sources, catalogs, views = {}, {}, {}
@@ -444,6 +459,17 @@ class WebService:
                         awaiting_review=bool(task['web_url_import'] and task['result_version_id'] and source
                                              and view and view == source['current_version_id'] and view not in reviewed),
                         viewing_history=bool(source and view and view != source['current_version_id']))
+            if task['url'] and public_wechat_url(task['url']):
+                item.update(web_url_is_wechat=True, web_url_third_party_allowed=bool(task['allow_third_party']),
+                            web_url_attempts=attempts[task['id']])
+                link = recoveries.get(task['id'])
+                if not link and source and view and recoverable_wechat({**task, **source}, reviewed):
+                    link = dict(state='eligible', role='original', original_task_id=task['id'],
+                                original_version_id=task['result_version_id'], recovery_task_id=None)
+                if link:
+                    item['web_url_recovery'] = link
+                    if link['role'] == 'original' and link['state'] == 'ready':
+                        item['awaiting_review'] = False
             if source and view and view != source['current_version_id']:
                 item['source'] = {**source, 'title': catalogs[sid][view]['title']}
             items.append(item)
@@ -507,6 +533,8 @@ class WebService:
         classifications=self.classifications
         items=[]
         with self.store._tx() as c:
+            misimports = {r[0] for r in c.execute('''SELECT original_source_id FROM web_url_recoveries
+                                                    WHERE completed_at IS NOT NULL''')}
             unfinished_urls = {row[0] for row in c.execute('''SELECT t.source_id FROM web_url_imports w
                 JOIN tasks t ON t.id=w.task_id JOIN sources s ON s.id=t.source_id
                 LEFT JOIN task_results r ON r.task_id=t.id
@@ -527,10 +555,12 @@ class WebService:
                 if not platform_title:
                     titles['original_title']=next((v['title'] for v in versions.values()
                         if v['output_kind']=='machine_initial' and v['title']),s['original_name'])
-            status=review[0] if review else 'pending'
+            status='misimported' if s['id'] in misimports else review[0] if review else 'pending'
             d.update(titles)
             d['title_sync_status']=self.store.title_sync_status(s['id'])
             d.update(title=title,status=tasks.get(s['id'],{}).get('status'),eligible=s['id'] in eligible,content_status=self.store.content_status(s['id']),classification=metadata,review_status=status,review_revision=review['seq'] if review else None)
+            if s['id'] in misimports:
+                d['web_url_misimported'] = True
             if filters.get('kind') and s['kind']!=filters['kind']: continue
             if filters.get('q') and filters['q'].casefold() not in ' '.join((s['original_name'],title,titles['original_title'])).casefold(): continue
             if filters.get('reviews') and status not in filters['reviews']: continue
@@ -556,12 +586,18 @@ class WebService:
                     'review_revision':review['seq'] if review else None}
         web_origin = self.web_urls.source_origin(source_id)
         if web_origin:
+            from .web_url_fetch import is_wechat_verification_url, public_wechat_url
+            if is_wechat_verification_url(web_origin['final_url'] or ''):
+                web_origin['final_url'] = public_wechat_url(web_origin['url']) or web_origin['url']
             source = {**source, 'web_origin': web_origin}
         allowed=('id','source_id','content_sha256','output_kind','parent_version_id','created_at','content_pruned_at')
-        result_fields=('title','body','summary','summary_structure','notes','transcript','transcript_status','visual','warnings','evidence','provenance','scheme_id','scheme_version','output_kind','duration_seconds','frames','images','processing')
+        result_fields=('title','body','summary','summary_structure','notes','transcript','transcript_status','visual','warnings','evidence','provenance','scheme_id','scheme_version','output_kind','duration_seconds','frames','images','processing','web_origin')
         if current: current={**{k:current[k] for k in allowed},'result':{k:current['result'][k] for k in result_fields if k in current['result']}}
         if current:
             result=current['result']
+            if web_origin and isinstance(result.get('web_origin'), dict):
+                if is_wechat_verification_url(result['web_origin'].get('final_url') or ''):
+                    result['web_origin'] = {**result['web_origin'], 'final_url': web_origin['final_url']}
             if 'processing' in result and isinstance(result['processing'],dict): result['processing']={k:result['processing'][k] for k in ('mode','model','usage','estimated_cost_cny','reserved_cny','extractor_version','stats') if k in result['processing']}
             if 'evidence' in result: result['evidence']=[{k:e[k] for k in ('type','locator','text','start','end','start_seconds','end_seconds','seconds','image_sha256','page') if k in e} for e in result['evidence'] if isinstance(e,dict)]
             if 'frames' in result: result['frames']=[{k:f[k] for k in ('index','seconds','sha256') if k in f} for f in result['frames'] if isinstance(f,dict)]

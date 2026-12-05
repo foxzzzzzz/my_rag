@@ -10,6 +10,8 @@ export function errorText(status, code) {
   if (code==='classification_topic_required') return classificationTopicRequired;
   if (code==='trash_expired') return '这份资料已过撤销期限，等待定期维护清理。';
   if (code==='source_deleted') return '这份资料已移入回收站，请先到回收站恢复。';
+  if (code==='wechat_recovery_not_available') return '原版本或审核状态已变化，当前无法重抓，请刷新任务查看。';
+  if (code==='url_fee_changed') return '费用上限已变化，请刷新页面并重新确认。';
   if (code==='worker_busy') return '后台正在处理任务，请稍后再试。';
   if (code==='unknown_submission') return '模型请求结果未知，系统已阻止重发。原预算预留已保留。';
   if (code==='task_archived') return '任务已归档，请先取消归档。';
@@ -45,6 +47,22 @@ export function urlImportError(code) {
   if (Object.hasOwn(messages,code)) return messages[code];
   if (['source_deleted','worker_busy'].includes(code)) return errorText(400,code);
   return code ? '导入请求未能完成，请稍后重试。' : '提交结果未确认，请到任务页检查后再操作。';
+}
+export function isWechatArticleUrl(value) {
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'https:' && url.hostname === 'mp.weixin.qq.com' && !url.username && !url.password && !url.port
+      && (/^\/s\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) || (url.pathname === '/s' && ['__biz','mid','idx'].every(key=>!!url.searchParams.get(key))));
+  } catch { return false; }
+}
+export function webUrlProvider(value) {
+  return ({direct:'直接读取',litemarkdown:'LiteMarkdown',mp2md:'mp2md'})[value] || '未知渠道';
+}
+export function webUrlAttemptStatus(value) {
+  return ({running:'读取中',pending:'等待读取',succeeded:'成功',success:'成功',failed:'失败',error:'失败',skipped:'已跳过'})[value] || '状态未知';
+}
+export function wechatFailureText(code) {
+  return ({wechat_verification:'微信要求环境验证，未取得正文。',wechat_source_unavailable:'文章不可用，或需要登录、付费才能读取。',wechat_fallback_failed:'第三方渠道均未取得可用正文。',wechat_consent_required:'需要同意通过第三方读取微信文章。',wechat_attempt_interrupted:'本次读取中断。',wechat_provider_disabled:'第三方渠道未启用。',wechat_provider_timeout:'第三方读取超时。',wechat_provider_unavailable:'第三方服务暂不可用。',wechat_provider_rate_limited:'第三方服务限流。',wechat_provider_quota:'第三方免费额度已用完。',wechat_provider_payment:'第三方服务要求付费。',wechat_provider_verification:'第三方返回了验证页。',wechat_provider_empty:'第三方未返回可用正文。'})[code] || null;
 }
 export function textValue(v) { return typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v,null,2); }
 const bytesPerMiB = 1024 * 1024;

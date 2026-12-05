@@ -119,6 +119,15 @@ test('网址导入区分已删除来源、明确拒绝与未知结果',async()=>
   assert.match(urlImportError(undefined),/结果未确认/);
 });
 
+test('微信授权只匹配 HTTPS 微信文章地址',async()=>{
+  const {isWechatArticleUrl,webUrlProvider,webUrlAttemptStatus,wechatFailureText}=await import('./helpers.js');
+  for(const value of ['https://mp.weixin.qq.com/s/abc','https://mp.weixin.qq.com/s?__biz=xyz&mid=1&idx=2']) assert.equal(isWechatArticleUrl(value),true);
+  for(const value of ['http://mp.weixin.qq.com/s/abc','https://mp.weixin.qq.com.evil.test/s/abc','https://mp.weixin.qq.com@evil.test/s/abc','https://mp.weixin.qq.com/s','https://mp.weixin.qq.com/s?__biz=xyz&mid=1','https://mp.weixin.qq.com/s/a%20b','https://mp.weixin.qq.com/mp/test','https://mp.weixin.qq.com:444/s/abc','not a url']) assert.equal(isWechatArticleUrl(value),false);
+  assert.equal(webUrlProvider('litemarkdown'),'LiteMarkdown');
+  assert.equal(webUrlAttemptStatus('failed'),'失败');
+  assert.match(wechatFailureText('wechat_provider_rate_limited'),/限流/);
+});
+
 
 test('上传阶段可恢复且未知提交仍被阻止', async ()=> {
   const {statusText, taskControls, taskActionLabel, uploadRecoveryText} = await import('./helpers.js');

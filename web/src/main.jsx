@@ -15,7 +15,7 @@ import {ProcessingSettings} from './processing-settings';
 import {UrlImport} from './url-import';
 import {isUnclassifiedSource, UNCLASSIFIED_TOPIC} from './management-helpers';
 import {DocumentView, VideoNoteView} from './document-view';
-import {connectionText, validReview, errorText, textValue, uploadError, statusText, formatDate, htmlBodyPreview} from './helpers';
+import {connectionText, validReview, errorText, textValue, uploadError, statusText, formatDate, htmlBodyPreview, webUrlProvider} from './helpers';
 import {draftKey, emptyReviewDraft, updateReviewDraft, saveReviewDraft, reviewDraftSaved, canSubmitReview} from './review-drafts';
 import ui from './ui-config.json';
 import './style.css';
@@ -471,7 +471,8 @@ function App() {
         </section></div><div className="import-dock" ref={setImportDock}/></>}
         {page==='processing-settings'&&<ProcessingSettings api={api} titleProps={titleProps} focusKey={settingsFocus} onBack={()=>navigate(settingsOrigin)} onSaved={refreshProcessingSettings}/>}
         {page==='budget'&&<BudgetPanel api={api} disabled={busy} titleProps={titleProps} displayTimezone={session.config.display_timezone} onSaved={refresh}/>}
-        <TaskList api={api} onSaved={refresh} active={tasksActive} loaded={dataLoaded} tasks={tasks} sources={sources} config={session.config} busy={busy} onBudget={()=>navigate('budget')} onProcessingSettings={key=>openProcessingSettings('tasks',key)}
+        <TaskList api={api} onSaved={refresh} onRefreshSession={refreshProcessingSettings} active={tasksActive} loaded={dataLoaded} tasks={tasks} sources={sources} config={session.config} busy={busy} onBudget={()=>navigate('budget')} onProcessingSettings={key=>openProcessingSettings('tasks',key)}
+          onConfirmRecovery={(id,version,fee)=>confirmAction('重抓微信文章',`单次模型费用上限 ¥${fee}。读取失败时可能将文章链接发送给 LiteMarkdown 或 mp2md；仅在正文通过校验后才进行可能产生费用的模型整理。旧版本和原费用账本会保留。`,()=>run(async()=>{await api('/tasks/'+id+'/recover-wechat',{method:'POST',body:JSON.stringify({expected_version_id:version,allow_paid:true,max_cost_cny:fee,allow_third_party:true})});await refresh();}))}
           open={open} onAction={(id,action,body)=>run(async()=>{
             await api('/tasks/'+id+'/'+action,{method:'POST',body:JSON.stringify(body)});
             await refresh();
@@ -485,16 +486,17 @@ function App() {
                 onClick={()=>setSourceManagementOpen(open=>!open)}>资料管理</button>}
             </div>
             <p className="muted">
-              <MediaTypeBadge kind={source.kind} includeWeb/> · {current?(!detail.viewing_history&&detail.eligible?'已批准，可用于知识库':detail.review?statusText(detail.review.decision):'待审核'):'待处理'}
+              <MediaTypeBadge kind={source.kind} includeWeb/> · {source.web_url_misimported?'误导入 · 仅保留历史':current?(!detail.viewing_history&&detail.eligible?'已批准，可用于知识库':detail.review?statusText(detail.review.decision):'待审核'):'待处理'}
               {detail.review&&` · ${detail.review.score} 分`} · {source.original_name}
             </p>
-            {current&&<button type="button" className="review-jump" aria-controls="source-review-heading" onClick={()=>{
+            {current&&!source.web_url_misimported&&<button type="button" className="review-jump" aria-controls="source-review-heading" onClick={()=>{
               reviewHeadingRef.current?.scrollIntoView({block:'start'});
               reviewHeadingRef.current?.focus({preventScroll:true});
             }}>{detail.viewing_history?'查看审核记录':'前往审核'}</button>}
             {source.original_title && source.original_title!==source.title && source.original_title!==source.original_name &&
               <p className="muted">原标题 {source.original_title}</p>}
             {source.web_origin&&<p className="muted">来源：{/^https?:\/\//i.test(source.web_origin.final_url||source.web_origin.url||'')?<a href={source.web_origin.final_url||source.web_origin.url} target="_blank" rel="noopener noreferrer">{source.web_origin.final_url||source.web_origin.url}</a>:'链接不可用'}{source.web_origin.fetched_at&&<> · 抓取时间 <time dateTime={source.web_origin.fetched_at}>{formatDate(source.web_origin.fetched_at,session.config.display_timezone)}</time></>}</p>}
+            {source.web_origin?.provider&&<p className="muted">获取渠道：{webUrlProvider(source.web_origin.provider)}{source.web_origin.url&&source.web_origin.url!==source.web_origin.final_url&&/^https?:\/\//i.test(source.web_origin.url)&&<> · <a href={source.web_origin.url} target="_blank" rel="noopener noreferrer">原始文章链接</a></>}</p>}
             {current&&detail.versions?.length>1&&<label>查看版本 <select disabled={busy} value={detail.viewing_history?current.id:''} onChange={event=>open(source.id,{versionId:event.target.value||null})}><option value="">当前版本</option>{detail.versions.filter(version=>version.id!==source.current_version_id).slice().reverse().map(version=><option key={version.id} value={version.id}>{formatDate(version.created_at,session.config.display_timezone)} · {version.output_kind==='human_edited'?'人工修订':'处理结果'}{version.content_pruned_at?' · 内容已清理':''}</option>)}</select></label>}
             {detail.viewing_history&&<p className="notice">{current.content_pruned_at?'此历史版本的内容已清理，保留版本信息和审核记录。':<>正在查看历史版本，仅供阅读。 <a href={'/api/versions/'+current.id+'/export'}>下载此版本 Markdown 与证据</a></>}</p>}
             {!current?.content_pruned_at&&detail.media?.status==='removed'&&<p className="muted">原视频已超过保留期并清理，整理内容和证据仍可查看。</p>}
@@ -518,7 +520,7 @@ function App() {
                   })}>保存新版本</button>
                   <button disabled={busy} onClick={()=>confirmAction('放弃修订','此版本尚未保存的人工修订将被放弃。',()=>setEdit(null))}>放弃修订</button>
                 </>:<button onClick={()=>setEdit(Object.fromEntries(Object.keys(fields).map(name=>[name,textValue(result[name])])))}>编辑内容</button>}</details>
-                {source.kind==='html'&&<details><summary>重新整理网页</summary><label><input type="checkbox" checked={sourcePaid} onChange={event=>setSourcePaid(event.target.checked)}/>我同意本次网页模型整理费用</label><p className="muted">保留旧版本与评分，新结果需要重新审核。</p>
+                {source.kind==='html'&&!source.web_url_misimported&&<details><summary>重新整理网页</summary><label><input type="checkbox" checked={sourcePaid} onChange={event=>setSourcePaid(event.target.checked)}/>我同意本次网页模型整理费用</label><p className="muted">保留旧版本与评分，新结果需要重新审核。</p>
                   <button disabled={busy||!sourcePaid||!session.config.live_html_enabled||stale||['queued','running','needs_attention'].includes(detail.task?.status)} onClick={()=>run(async()=>{await api('/sources/'+source.id+'/process',{method:'POST',body:JSON.stringify({allow_paid:true,expected_version_id:current.id})});setSourcePaid(false);await changed();})}>生成新的模型整理版本</button></details>}
                 {isVideo(source.kind)&&<details><summary>重新转写视频</summary>
                   <label><input type="checkbox" checked={sourcePaid} onChange={event=>setSourcePaid(event.target.checked)}/>我同意本次转写、画面识别和整理产生的模型费用</label>
@@ -586,7 +588,7 @@ function App() {
             <aside className="review-panel" aria-label={detail.viewing_history?'历史版本审核记录':'审核当前版本'}><h2 id="source-review-heading" ref={reviewHeadingRef} tabIndex={-1}>{detail.viewing_history?'审核记录':'审核'}</h2><p>{detail.review?`${statusText(detail.review.decision)} · ${detail.review.score} 分`:'尚未审核'}</p>
               {!current?.content_pruned_at&&detail.media?.status==='removed'&&<p className="muted">原视频已超过保留期并清理，整理内容和证据仍可查看。</p>}
               {detail.review&&<><p className="muted">{detail.review.reviewer} · {formatDate(detail.review.created_at,session.config.display_timezone)}</p><p>审核意见：{detail.review.note||'无'}</p></>}
-              {!detail.viewing_history&&<><p className="muted">批准门槛 {session.config.quality_target} 分。修改内容生成新版本后须重新审核。</p>
+              {!detail.viewing_history&&!source.web_url_misimported&&<><p className="muted">批准门槛 {session.config.quality_target} 分。修改内容生成新版本后须重新审核。</p>
               <label>资料标题<input disabled={busy} placeholder="沿用默认标题" value={titleEdit?.value??source.title??''} onChange={event=>editTitle(event.target.value)}/></label>
               <button type="button" disabled={busy||stale||!titleEdit} onClick={()=>run(saveTitle)}>保存标题</button>
               {source.title_sync_status==='pending'&&<div className="actions"><p role="status">标题已保存，笔记文件待同步。</p><button type="button" disabled={busy||stale||!!titleEdit} onClick={()=>run(saveTitle)}>重试笔记同步</button></div>}

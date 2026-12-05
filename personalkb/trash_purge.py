@@ -124,13 +124,17 @@ def purge(config, apply=False):
                     shutil.rmtree(path)
             with store._tx() as db:
                 db.execute('PRAGMA secure_delete=ON')
-                for table in ('web_task_archive','web_dispatch','video_stages','video_assets','video_runs','video_chat_attempts','html_runs','video_reprocess','task_results','web_url_imports'):
+                for table in ('web_task_archive','web_dispatch','video_stages','video_assets','video_runs','video_chat_attempts','html_runs','video_reprocess','task_results','web_url_attempts','web_url_imports'):
                     if table in tables:
                         for tid in tasks: db.execute(f'DELETE FROM {table} WHERE task_id=?', (tid,))
                 for table in ('reviews','versions','version_retention_cleanup','content_sync','source_labels','source_metadata','classification_suggestions','obsidian_previews','douyin_cache','media_retention','source_display_titles','source_title_overrides'):
                     if table in tables: db.execute(f'DELETE FROM {table} WHERE source_id=?', (sid,))
                 if 'douyin_jobs' in tables: db.execute('UPDATE douyin_jobs SET source_id=NULL WHERE source_id=?', (sid,))
                 db.execute('DELETE FROM tasks WHERE source_id=?', (sid,))
+                if 'web_url_recoveries' in tables:
+                    db.execute('''DELETE FROM web_url_recoveries WHERE
+                        NOT EXISTS (SELECT 1 FROM tasks WHERE id=original_task_id) AND
+                        NOT EXISTS (SELECT 1 FROM tasks WHERE id=recovery_task_id)''')
                 db.execute('DELETE FROM source_trash WHERE source_id=?', (sid,))
                 db.execute('DELETE FROM sources WHERE id=? AND deleted=1', (sid,))
             result.append({'source_id':sid, 'status':'removed'})
